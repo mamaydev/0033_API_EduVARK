@@ -11,6 +11,9 @@ describe('parseEnv', () => {
     expect(env.PORT).toBe(3000);
     expect(env.MAX_UPLOAD_BYTES).toBe(104857600);
     expect(env.R2_SIGNED_URL_TTL_SECONDS).toBe(300);
+    expect(env.DATABASE_SSL).toBe('auto');
+    expect(env.DATABASE_SSL_REJECT_UNAUTHORIZED).toBe('0');
+    expect(env.TRUST_PROXY).toBeUndefined();
   });
 
   it('coerces numeric values', () => {
@@ -108,5 +111,26 @@ describe('parseEnv production guardrails', () => {
         R2_ENDPOINT: 'https://example.r2.cloudflarestorage.com',
       }),
     ).toThrow(/Invalid environment/);
+  });
+});
+
+describe('parseEnv penanda runtime Render', () => {
+  const base = {
+    NODE_ENV: 'test',
+    DATABASE_URL: 'postgresql://localhost:5432/eduvark',
+  };
+
+  it('default RENDER=false', () => {
+    expect(parseEnv(base).RENDER).toBe('false');
+  });
+
+  it('menormalkan RENDER=true dari platform', () => {
+    expect(parseEnv({ ...base, RENDER: ' TRUE ' }).RENDER).toBe('true');
+  });
+
+  it('menolak nilai RENDER lain', () => {
+    expect(() => parseEnv({ ...base, RENDER: 'yes' })).toThrow(
+      /Invalid environment/,
+    );
   });
 });

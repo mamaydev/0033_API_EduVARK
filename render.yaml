@@ -1,0 +1,75 @@
+# Blueprint Render untuk backend EduVARK (Supabase PostgreSQL + Cloudflare R2).
+#
+# Cara pakai (tugas Project Owner):
+#   1. Render Dashboard > New > Blueprint, hubungkan repo 0033_API_EduVARK.
+#   2. Isi seluruh env bertanda `sync: false` di dashboard (nilai rahasia).
+#   3. Siapkan Supabase + jalankan migrasi/seed lebih dulu (lihat GATE-C.md),
+#      lalu tekan tombol Deploy Blueprint. Tombol itu langsung memulai deploy
+#      pertama; `autoDeployTrigger: "off"` hanya mematikan deploy otomatis dari
+#      commit. "Blueprint Auto Sync" adalah pengaturan terpisah untuk perubahan
+#      render.yaml berikutnya, bukan pemicu deploy pertama.
+#
+# Aturan secret: file ini tidak boleh memuat nilai rahasia. Nilai `sync: false`
+# diisi langsung di dashboard Render (AGENTS.md 3.2 dan 3.15).
+services:
+  - type: web
+    name: eduvark-backend
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health/ready
+    autoDeployTrigger: "off"
+    maxShutdownDelaySeconds: 15
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Session pooler Supabase port 5432. Salin host persis dari dashboard;
+      # jangan pakai transaction pooler 6543 untuk runtime ini.
+      - key: DATABASE_URL
+        sync: false
+      # Render wajib TLS dengan verifikasi rantai + hostname. Konfigurasi URL
+      # yang melemahkan verifikasi akan ditolak saat startup.
+      - key: DATABASE_SSL
+        value: require
+      - key: DATABASE_SSL_REJECT_UNAUTHORIZED
+        value: "1"
+      # Jumlah hop proxy platform; konfirmasi lewat verifikasi live Gate D.
+      - key: TRUST_PROXY
+        value: "1"
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: JWT_REFRESH_SECRET
+        sync: false
+      - key: ACCESS_TOKEN_TTL
+        value: 15m
+      - key: REFRESH_TOKEN_TTL
+        value: 12h
+      - key: SESSION_IDLE_TTL
+        value: 8h
+      - key: SESSION_ABSOLUTE_TTL
+        value: 12h
+      - key: CLIENT_COMPATIBILITY_ENFORCE
+        value: "1"
+      - key: CLIENT_MIN_VERSION
+        value: "2"
+      # R2 opsional saat startup (tanpa R2, operasi materi gagal); isi lengkap
+      # keempat nilai agar unggah/unduh materi berfungsi.
+      - key: R2_ENDPOINT
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+      - key: R2_SIGNED_URL_TTL_SECONDS
+        value: "300"
+      - key: MAX_UPLOAD_BYTES
+        value: "104857600"
+      # Aplikasi Android tidak memakai CORS; kosongkan atau isi origin browser.
+      - key: CORS_ORIGINS
+        sync: false
+      - key: LOG_LEVEL
+        value: info

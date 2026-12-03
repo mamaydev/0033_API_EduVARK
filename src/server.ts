@@ -1,12 +1,18 @@
 import { createApp } from './app';
 import { getEnv } from './config/env';
-import { closePool } from './db/client';
+import { closePool, validateDatabaseTlsConfig } from './db/client';
 import { logger } from './lib/logger';
 import { startFileReplacementReconciliationWorker } from './modules/materials/file-replacements.service';
 import { startObjectDeletionWorker } from './modules/materials/object-deletions.service';
 
-async function main(): Promise<void> {
+/**
+ * Entry point backend yang dapat diuji: validasi TLS berjalan sebelum
+ * `listen()`, dan modul ini tidak melakukan startup saat diimpor.
+ */
+export async function main(): Promise<void> {
   const env = getEnv();
+  // Validasi TLS produksi sebelum listen; tidak ada koneksi/handshake database.
+  validateDatabaseTlsConfig();
   const app = createApp();
 
   const server = app.listen(env.PORT, () => {
@@ -37,7 +43,17 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
-main().catch((error: unknown) => {
-  logger.error({ err: error }, 'Failed to start backend');
-  process.exit(1);
-});
+// Hanya jalankan startup bila berkas ini adalah entry point proses
+// (node dist/server.js). Pemeriksaan memakai global CJS dengan guard typeof agar
+// impor modul dari test ESM tidak memicu listen.
+const isDirectRun =
+  typeof require !== 'undefined' &&
+  typeof module !== 'undefined' &&
+  require.main === module;
+
+if (isDirectRun) {
+  void main().catch((error: unknown) => {
+    logger.error({ err: error }, 'Failed to start backend');
+    process.exit(1);
+  });
+}

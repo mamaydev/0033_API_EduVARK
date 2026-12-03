@@ -2,41 +2,45 @@
 
 Dokumen ini adalah instruksi kerja untuk agent yang mengerjakan **Gate D**. Gate D dijalankan **setelah Gate C selesai** dan URL Render sudah diketahui. Bacalah seluruh dokumen sebelum melakukan apa pun.
 
+> **Status dokumen:** ini adalah **prosedur teknis, bukan otorisasi**. Aktor dan batas wewenang mengikuti `AGENTS.md` §4; Executor tidak boleh men-deploy, memigrasi, men-seed, atau menjalankan verifikasi live yang mengubah data tanpa otorisasi eksplisit pemilik atas lingkungan, operasi, dan data uji.
+
 ## 0. Konteks & Pembagian Tugas
 
-- **Repo backend:** `https://github.com/mamaydev/0033_EduVARK-backend` (branch `main`), di-deploy ke **Render** (Docker).
+- **Repo backend:** `https://github.com/mamaydev/0033_API_EduVARK` (branch `main`), di-deploy ke **Render** (Docker).
 - **Database:** Supabase (dibuat di Gate C), migrasi manual via direct connection.
 - **Storage:** Cloudflare R2 (dibuat di Gate C).
-- **Tugas Gate D:** deploy service, terapkan migrasi + seed, lalu verifikasi end-to-end semua endpoint dan alur aplikasi.
-- **Bukan tugas Anda:** mengubah repo Android. Lead akan memperbarui `API_BASE_URL` APK release ke URL Render lalu meminta Anda memverifikasi APK tersebut (langkah §8).
+- **Tugas Gate D:** memverifikasi end-to-end semua endpoint dan alur aplikasi setelah service live.
+- **Pembagian aktor:**
+  - **Project Owner:** men-deploy service, menjalankan migrasi + seed, mengganti `API_BASE_URL` release, membangun dan menguji APK release, serta memberikan otorisasi verifikasi live.
+  - **Agent Executor:** memverifikasi endpoint/alur sesuai otorisasi, mencatat bukti yang disanitasi, dan melaporkan hasil. Agent tidak men-deploy, tidak memigrasi/men-seed database pemilik tanpa otorisasi eksplisit, dan tidak mengubah release build config.
+- **Bukan tugas Anda:** mengubah repo Android atau `API_BASE_URL` release. Pemilik yang memperbarui dan membangun APK release, lalu memberikan buktinya untuk diverifikasi (langkah §8).
 - **Backend lama `pam.sequein.my.id` tidak boleh diubah/disentuh.** Backend baru memakai URL default Render; tidak ada custom domain.
 
 ## 1. Prasyarat
 
 - Gate C selesai: service Render live, URL `<service>.onrender.com` diketahui, env vars terisi.
-- Anda memegang (secara aman, tidak ditulis ke repo/laporan):
-  - password admin hasil seed,
-  - kredensial Supabase (direct URL untuk migrasi/seed),
-  - kredensial R2 sudah terpasang di Render.
+- Pemilik menyatakan lingkungan siap dan, bila verifikasi live akan membuat/mengubah data, memberikan **otorisasi eksplisit** atas lingkungan, operasi, dan data uji.
+- Kredensial uji (password admin sementara, kredensial Supabase/R2) diberikan pemilik lewat environment/saluran aman — tidak ditulis ke repo, laporan, atau chat.
 - Alat bantu: `curl`, `jq` (opsional), Node >= 24 bila menjalankan script lokal.
 
-## 2. Deploy
+## 2. Deploy (tugas pemilik)
 
-Jika Gate C sudah membuat service Render dengan `autoDeploy`, push ke `main` memicu deploy otomatis. Jika belum:
+Deploy dilakukan **Project Owner**, bukan agent. Merge/PR bukan pemicu deploy awal; `autoDeploy` bukan jalan pintas.
 
-1. Render Dashboard → **New → Web Service** → repo `0033_EduVARK-backend`.
+1. Render Dashboard → **New → Web Service** → repo `0033_API_EduVARK` (bila service belum ada).
 2. Runtime **Docker**, branch `main`, region Singapore, Dockerfile di root.
 3. Health check path `/health/ready`.
-4. Deploy hingga status **live**.
+4. Deploy manual hingga status **live**.
+5. Catat URL final: `https://<service>.onrender.com` dan berikan kepada agent agar Gate D dapat dimulai.
 
-Catat URL final: `https://<service>.onrender.com`.
+Agent hanya mencatat status/URL yang dilaporkan pemilik sebagai bukti, bukan mengklaim telah men-deploy.
 
-## 3. Migrasi Database & Seed Admin
+## 3. Migrasi Database & Seed Admin (tugas pemilik, atau agent bila diotorisasi eksplisit)
 
-Jalankan **sekali** dari mesin lokal dengan **direct connection** Supabase (port 5432), bukan pooler:
+Dijalankan **sekali** dari mesin lokal dengan **direct connection** Supabase (port 5432), bukan pooler. Langkah ini mengubah database: pemilik menjalankannya, atau Executor hanya bila otorisasi eksplisit mencantumkan operasi dan target tersebut.
 
 ```bash
-cd 0033_EduVARK-backend
+cd 0033_API_EduVARK
 npm ci
 
 DATABASE_URL="<DIRECT_URL_SUPABASE>" npm run db:migrate
@@ -74,6 +78,8 @@ x-eduvark-client-version: 2
 
 Ganti `BASE=https://<service>.onrender.com/api/v1` dan `CLIENT_HEADER='x-eduvark-client-version: 2'`.
 
+**Sanitasi wajib:** jangan menampilkan `accessToken`, `refreshToken`, password, connection string, atau signed URL di laporan/chat. Tulis hasil sebagai status kode HTTP + ringkasan field (mis. "200, role=ADMIN, mustChangePassword=true"). Verifikasi autentikasi yang membuat akun/mengubah password hanya dijalankan bila otorisasi verifikasi live sudah diberikan.
+
 1. **Login admin pertama** (login ID dari log seed):
    ```bash
    curl -s -X POST "$BASE/auth/login" \
@@ -102,7 +108,7 @@ Ganti `BASE=https://<service>.onrender.com/api/v1` dan `CLIENT_HEADER='x-eduvark
 
 ## 6. Verifikasi Modul
 
-Gunakan data yang benar-benar dibuat (bukan data asumsi). Untuk alur penuh, buat dosen dan mahasiswa melalui API admin:
+Gunakan data yang benar-benar dibuat (bukan data asumsi). Membuat akun/materi/submission adalah operasi yang mengubah data: jalankan hanya bila otorisasi verifikasi live sudah diberikan. Bila tidak, verifikasi hanya endpoint read-only dan tandai alur mutasi sebagai `UNVERIFIED`. Untuk alur penuh, buat dosen dan mahasiswa melalui API admin:
 
 1. **Admin users** (role ADMIN, sudah ganti password):
    - `POST $BASE/admin/users` → buat dosen (`role: "LECTURER"`, identitas NIDN 10–11 digit).
@@ -130,20 +136,21 @@ Setiap pengecekan dicatat: endpoint, kode HTTP, hasil (lulus/gagal), dan pesan e
 
 ## 7. Verifikasi Storage R2
 
-- Upload file materi berukuran wajar (mis. < 5 MB) lewat endpoint `materials/file` → sukses.
+- Upload file materi berukuran wajar (mis. < 5 MB) lewat endpoint `materials/file` → sukses. Upload/ganti/hapus objek adalah operasi yang mengubah data; jalankan hanya dengan otorisasi verifikasi live.
 - Unduh lewat `GET /materials/:id/content` → isi file identik (cek `sha256`).
 - Pastikan bucket R2 menerima objek (cek dashboard R2 atau log backend).
 - Ganti file (`/materials/:id/file`) lalu unduh ulang → isi baru; objek lama masuk backlog.
-- **Jangan** mengubah konfigurasi R2 produksi tanpa laporan.
+- **Jangan** mengubah konfigurasi R2 produksi tanpa otorisasi pemilik.
 
-## 8. Verifikasi APK Release (setelah Lead memperbarui Android)
+## 8. Verifikasi APK Release (dibangun pemilik)
 
-1. Lead akan memperbarui `API_BASE_URL` release di repo Android `0033_EduVARK` ke `https://<service>.onrender.com/api/v1/` dan membangun APK.
-2. Setelah APK tersedia:
+1. **Pemilik** memperbarui `API_BASE_URL` release di repo Android `0033_EduVARK` ke `https://<service>.onrender.com/api/v1/` dan membangun APK release. Agent tidak mengubah release build config dan tidak mengklaim telah membangun APK release.
+2. Setelah APK tersedia dan pemilik melaporkan hasil ujinya:
    - Install/emulator, login admin/dosen/mahasiswa.
    - Uji alur utama: login, ganti password, pilih VARK, buat topik, unggah materi, buka materi, isi feedback, kumpulkan case, nilai submission, analytics.
    - Pastikan tidak ada request ke `pam.sequein.my.id` (cek log backend/curl di device bila memungkinkan).
 3. Jika ada kegagalan yang berasal dari backend, laporkan endpoint + request + respons (tanpa token/password).
+4. Bila APK release atau hasil ujinya belum tersedia, tulis `UNVERIFIED` — jangan menyimpulkan kesiapan release dari build debug atau inspeksi statis.
 
 ## 9. Rollback
 
@@ -158,18 +165,23 @@ Setiap pengecekan dicatat: endpoint, kode HTTP, hasil (lulus/gagal), dan pesan e
 3. Semua modul §6 lulus minimal satu alur sukses per endpoint penting.
 4. Upload/unduh/ganti/hapus materi berfungsi dengan R2.
 5. Header kompatibilitas klien ditegakkan (`426` tanpa header, lolos dengan header).
-6. APK release (setelah diperbarui Lead) dapat login dan menjalankan alur utama ke URL Render.
+6. APK release (dibangun pemilik) dapat login dan menjalankan alur utama ke URL Render.
 7. `pam.sequein.my.id` dan repo Android tidak diubah oleh Gate D.
+
+**Batas bukti:** tiap butir hanya boleh ditandai lulus bila ada bukti eksekusi yang tercatat (endpoint + kode HTTP, hash unduhan, laporan pemilik untuk APK). Butir tanpa bukti ditulis `UNVERIFIED`; inspeksi statis bukan bukti runtime.
 
 ## 11. Format Laporan Gate D
 
 Kirim laporan berisi:
 
-1. URL service dan status deploy terakhir (commit hash + waktu).
+1. URL service dan status deploy terakhir (commit hash + waktu) — dari laporan pemilik.
 2. Hasil health (`/health`, `/health/ready`) dengan kode HTTP.
 3. Bukti migrasi (id migrasi tanpa URL/password) dan status seed.
-4. Tabel verifikasi per modul: endpoint, kode HTTP, lulus/gagal, catatan.
+4. Tabel verifikasi per modul: endpoint, kode HTTP, PASS/FAIL/PARTIAL/UNVERIFIED, catatan.
 5. Hasil verifikasi R2 (upload/unduh hash, ganti file, backlog).
-6. Hasil verifikasi APK release (bila sudah dilakukan).
-7. Kendala, error, atau risiko yang tersisa; langkah lanjutan bila ada.
-8. Konfirmasi bahwa `pam.sequein.my.id` dan repo Android tidak tersentuh.
+6. Hasil verifikasi APK release (bila sudah dilakukan pemilik).
+7. Perintah yang dijalankan dan exit code apa adanya; bedakan bukti eksekusi dari inspeksi statis.
+8. Kendala, error, atau risiko yang tersisa; langkah lanjutan bila ada.
+9. Konfirmasi bahwa `pam.sequein.my.id` dan repo Android tidak tersentuh, serta tidak ada token/password/connection string/signed URL dalam laporan.
+
+Laporan ini adalah bahan review independen Codex dan keputusan akhir pemilik, **bukan** otorisasi merge, deploy, atau penerimaan.

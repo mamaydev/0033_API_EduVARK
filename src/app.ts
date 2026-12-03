@@ -32,9 +32,18 @@ export function createApp(): express.Express {
   const app = express();
 
   app.disable('x-powered-by');
-  // Dua hop tepercaya: Cloudflare Tunnel -> Traefik. Hanya alamat privat yang
-  // dipercaya agar X-Forwarded-For dari internet tidak bisa dipalsukan.
-  app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);
+  // Default: hanya alamat privat yang dipercaya (topologi homelab lama) agar
+  // X-Forwarded-For dari internet tidak bisa dipalsukan. Platform seperti Render
+  // meneruskan permintaan dari proxy non-privat, sehingga TRUST_PROXY diisi
+  // jumlah hop (mis. "1") atau daftar IP/subnet pada environment tersebut.
+  // Nilai TRUST_PROXY sudah divalidasi dan dinormalisasi oleh schema env.
+  // undefined berarti perilaku lokal: hanya alamat privat yang dipercaya.
+  app.set(
+    'trust proxy',
+    env.TRUST_PROXY === undefined
+      ? ['loopback', 'linklocal', 'uniquelocal']
+      : env.TRUST_PROXY,
+  );
   app.use(requestId);
   app.use(pinoHttp({ logger }));
   app.use(helmet());
