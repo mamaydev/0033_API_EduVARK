@@ -51,7 +51,7 @@ npm run db:seed-admin
 ```
 
 Ekspektasi:
-- `schema_migrations` berisi 5 baris migrasi (`001_init` … `005_material_file_replacements`).
+- `schema_migrations` berisi 6 baris migrasi (`001_init` … `006_user_vark_preference`).
 - Seed mencatat **login ID admin** (pola `014014XXXXX`) di log. Simpan login ID + password untuk verifikasi.
 - Admin hasil seed punya `mustChangePassword = true`; wajib ganti password pada login pertama.
 
@@ -161,7 +161,7 @@ Setiap pengecekan dicatat: endpoint, kode HTTP, hasil (lulus/gagal), dan pesan e
 ## 10. Kriteria Selesai (Gate D)
 
 1. Service Render live, `/health` dan `/health/ready` `200`.
-2. 5 migrasi tercatat; admin ter-seed dan password awal berhasil diganti.
+2. 6 migrasi tercatat (`001`–`006`); admin ter-seed dan password awal berhasil diganti.
 3. Semua modul §6 lulus minimal satu alur sukses per endpoint penting.
 4. Upload/unduh/ganti/hapus materi berfungsi dengan R2.
 5. Header kompatibilitas klien ditegakkan (`426` tanpa header, lolos dengan header).
