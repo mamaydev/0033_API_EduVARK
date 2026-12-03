@@ -1,0 +1,48 @@
+# Fly.io configuration for EduVARK backend.
+# Secrets (DATABASE_URL, JWT, R2) are set with `fly secrets`; never here.
+app = 'eduvark-backend'
+primary_region = 'sin'
+
+[build]
+  dockerfile = 'Dockerfile'
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ['app']
+
+  [http_service.concurrency]
+    type = 'connections'
+    hard_limit = 100
+    soft_limit = 80
+
+[[http_service.checks]]
+  grace_period = '10s'
+  interval = '15s'
+  method = 'GET'
+  path = '/health/ready'
+  timeout = '5s'
+
+[[vm]]
+  memory = '512mb'
+  cpu_kind = 'shared'
+  cpus = 1
+
+[env]
+  PORT = '3000'
+  NODE_ENV = 'production'
+  DATABASE_SSL = 'require'
+  DATABASE_SSL_REJECT_UNAUTHORIZED = '1'
+  TRUST_PROXY = '1'
+  ACCESS_TOKEN_TTL = '15m'
+  REFRESH_TOKEN_TTL = '12h'
+  SESSION_IDLE_TTL = '8h'
+  SESSION_ABSOLUTE_TTL = '12h'
+  CLIENT_COMPATIBILITY_ENFORCE = '1'
+  CLIENT_MIN_VERSION = '2'
+  R2_SIGNED_URL_TTL_SECONDS = '300'
+  MAX_UPLOAD_BYTES = '104857600'
+  LOG_LEVEL = 'info'
