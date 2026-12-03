@@ -9,6 +9,7 @@ interface ProbeResult {
   realReads: string[];
   blockedControl: string;
   blockedReads: string[];
+  blockedDir: string;
   fixtureDir: string;
   fixtureEnvDir: unknown;
   fixtureReads: string[];
@@ -56,10 +57,11 @@ describe('isolasi env produksi pada fase config Vite', () => {
     expect(probe.realEnvDir).toBe(false);
     expect(probe.realReads).toEqual([]);
 
-    // Kontrol negatif: config tanpa envDir berakar di backend MEMICU percobaan
-    // baca backend/.env, dan pencegat menghentikannya sebelum file dibuka.
+    // Kontrol negatif: config tanpa envDir pada root sintetis berisi .env
+    // memicu percobaan baca yang dicegat. Tidak bergantung pada backend/.env
+    // yang gitignored dan tidak ada di runner CI.
     expect(probe.blockedControl).toBe('BLOCKED_ENV_READ');
-    expect(probe.blockedReads).toContain(join(backendRoot, '.env'));
+    expect(probe.blockedReads).toContain(join(probe.blockedDir, '.env'));
 
     // Kontrol pembanding: envDir default pada fixture sintetis memang membaca .env.
     expect(probe.fixtureEnvDir).toBe(probe.fixtureDir);
