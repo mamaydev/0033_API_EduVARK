@@ -91,6 +91,17 @@ export const deactivateUserHandler: RequestHandler = async (req, res, next) => {
   }
 };
 
+export const reactivateUserHandler: RequestHandler = async (req, res, next) => {
+  try {
+    const context = auth(req);
+    const id = uuidSchema.parse(req.params.id);
+    const user = await adminService.reactivateUser(id, context.userId, context.sessionId);
+    res.status(200).json({ data: user });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const leaveEnrollmentHandler: RequestHandler = async (req, res, next) => {
   try {
     const context = auth(req);

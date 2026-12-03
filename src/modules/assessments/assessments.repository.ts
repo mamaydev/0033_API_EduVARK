@@ -112,7 +112,7 @@ export async function listCaseStudents(
       LEFT JOIN assessments a ON a.submission_id = s.id
       WHERE (
           -- A student who already submitted always stays visible, regardless of
-          -- a revoked Kinesthetic session or a later inactive enrollment.
+          -- a later VARK preference change or inactive enrollment.
           s.id IS NOT NULL
           OR (
             e.status = 'ACTIVE'
@@ -122,13 +122,7 @@ export async function listCaseStudents(
               FROM classes c
               WHERE c.id = tg.class_id AND c.is_active = true
             )
-            AND EXISTS (
-              SELECT 1
-              FROM auth_sessions sess
-              WHERE sess.user_id = u.id
-                AND sess.is_active = true
-                AND sess.vark_type = 'KINESTHETIC'
-            )
+            AND u.vark_type = 'KINESTHETIC'
           )
         )
       ORDER BY u.full_name

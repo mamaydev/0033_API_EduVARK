@@ -79,6 +79,7 @@ const MIGRATION_002 = '002_admin_login_ids.sql';
 const MIGRATION_003 = '003_admin_session_revoke_and_range.sql';
 const MIGRATION_004 = '004_material_object_deletions.sql';
 const MIGRATION_005 = '005_material_file_replacements.sql';
+const MIGRATION_006 = '006_user_vark_preference.sql';
 
 function databaseName(): string {
   const url = new URL(process.env.DATABASE_URL as string);
@@ -831,6 +832,7 @@ describeDb('Admin identity remediation — sessions, range, locks, seed, migrati
           MIGRATION_003,
           MIGRATION_004,
           MIGRATION_005,
+          MIGRATION_006,
         ]);
         for (const row of rows.rows) {
           expect(row.checksum).toMatch(/^[0-9a-f]{64}$/);

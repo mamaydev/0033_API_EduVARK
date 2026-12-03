@@ -113,6 +113,8 @@ describeDb('topics and materials integration', () => {
 
     expect(detail.body.data.id).toBe(topic.id);
     expect(detail.body.data.title).toBe('Topik Detail');
+    expect(detail.body.data.caseAvailable).toBeNull();
+    expect(detail.body.data.availableVarkTypes).toBeNull();
     // Regression guard: a second handler on this route used to answer with the
     // student dashboard shape ({ vark, availableMaterials, ... }) first, which
     // made the Android client fail to deserialize the topic.
@@ -144,6 +146,91 @@ describeDb('topics and materials integration', () => {
     expect(materials.body.error.message).toBe(
       'materi belum tersedia, harap hubungi dosen terlebih dahulu',
     );
+  });
+
+  it('reports case and supporting-material availability independently for Kinesthetic', async () => {
+    const lecturer = await loginLecturer();
+    const topic = await createTopic(lecturer.accessToken, 'Topik Kinesthetic');
+    await publishTopic(lecturer.accessToken, topic.id);
+    const student = await loginStudent('2025000001', 'KINESTHETIC');
+
+    let list = await request(app)
+      .get('/api/v1/topics')
+      .set('Authorization', bearer(student.accessToken))
+      .expect(200);
+    expect(list.body.data).toContainEqual(expect.objectContaining({
+      id: topic.id, caseAvailable: false, materialAvailable: false,
+    }));
+
+    await request(app)
+      .put('/api/v1/lecturer/topics/' + topic.id + '/case')
+      .set('Authorization', bearer(lecturer.accessToken))
+      .send({ instructions: 'Kerjakan studi kasus', deadlineAt: new Date(Date.now() + 86400000).toISOString() })
+      .expect(200);
+
+    list = await request(app)
+      .get('/api/v1/topics')
+      .set('Authorization', bearer(student.accessToken))
+      .expect(200);
+    expect(list.body.data).toContainEqual(expect.objectContaining({
+      id: topic.id, caseAvailable: true, materialAvailable: false,
+    }));
+
+    const materialOnly = await createTopic(lecturer.accessToken, 'Materi tanpa studi kasus');
+    await publishTopic(lecturer.accessToken, materialOnly.id);
+    const material = await request(app)
+      .post('/api/v1/lecturer/topics/' + materialOnly.id + '/materials/link')
+      .set('Authorization', bearer(lecturer.accessToken))
+      .send({ title: 'Bahan latihan', vark: 'KINESTHETIC', url: 'https://example.com/latihan' })
+      .expect(201);
+
+    const detail = await request(app)
+      .get('/api/v1/topics/' + materialOnly.id)
+      .set('Authorization', bearer(student.accessToken))
+      .expect(200);
+    expect(detail.body.data).toMatchObject({ caseAvailable: false, materialAvailable: true });
+
+    const materials = await request(app)
+      .get('/api/v1/topics/' + materialOnly.id + '/materials')
+      .set('Authorization', bearer(student.accessToken))
+      .expect(200);
+    expect(materials.body.data).toContainEqual(expect.objectContaining({ id: material.body.data.id }));
+  });
+
+  it('reports distinct material categories on lecturer topics and excludes deleted materials', async () => {
+    const lecturer = await loginLecturer();
+    const topic = await createTopic(lecturer.accessToken, 'Topik dengan kategori');
+    const emptyTopic = await createTopic(lecturer.accessToken, 'Topik tanpa kategori');
+    let removedId = '';
+    for (const [index, vark] of ['VISUAL', 'VISUAL', 'AURAL', 'READ_WRITE'].entries()) {
+      const material = await request(app)
+        .post('/api/v1/lecturer/topics/' + topic.id + '/materials/link')
+        .set('Authorization', bearer(lecturer.accessToken))
+        .send({ title: 'Referensi ' + index, vark, url: 'https://example.com/referensi' })
+        .expect(201);
+      if (vark === 'AURAL') removedId = material.body.data.id as string;
+    }
+    await request(app)
+      .delete('/api/v1/lecturer/materials/' + removedId)
+      .set('Authorization', bearer(lecturer.accessToken))
+      .expect(200);
+
+    const list = await request(app)
+      .get('/api/v1/lecturer/topics')
+      .set('Authorization', bearer(lecturer.accessToken))
+      .expect(200);
+    expect(list.body.data).toContainEqual(expect.objectContaining({
+      id: topic.id, availableVarkTypes: ['READ_WRITE', 'VISUAL'],
+    }));
+    expect(list.body.data).toContainEqual(expect.objectContaining({
+      id: emptyTopic.id, availableVarkTypes: [],
+    }));
+
+    const detail = await request(app)
+      .get('/api/v1/lecturer/topics/' + topic.id)
+      .set('Authorization', bearer(lecturer.accessToken))
+      .expect(200);
+    expect(detail.body.data.availableVarkTypes).toEqual(['READ_WRITE', 'VISUAL']);
   });
 
   it('hides drafts and unpublished topics from students', async () => {

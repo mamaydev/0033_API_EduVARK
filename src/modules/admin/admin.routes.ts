@@ -10,6 +10,7 @@ import {
   getUserHandler,
   leaveEnrollmentHandler,
   listUsersHandler,
+  reactivateUserHandler,
   resetPasswordHandler,
   updateUserHandler,
 } from './admin.controller';
@@ -24,4 +25,5 @@ adminRouter.get('/users/:id', getUserHandler);
 adminRouter.patch('/users/:id', updateUserHandler);
 adminRouter.post('/users/:id/reset-password', resetPasswordHandler);
 adminRouter.post('/users/:id/deactivate', deactivateUserHandler);
+adminRouter.post('/users/:id/reactivate', reactivateUserHandler);
 adminRouter.patch('/enrollments/:id', leaveEnrollmentHandler);
