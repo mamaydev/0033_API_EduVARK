@@ -316,7 +316,7 @@ describeDb('academic access and session integration', () => {
       .expect(200);
   });
 
-  it('rejects VARK outside the four choices and switching it inside one active session', async () => {
+  it('rejects VARK outside the four choices and allows changing the account preference', async () => {
     const session = await loginAs(app, '2025000001', STUDENT_PASSWORD);
 
     const invalid = await request(app)
@@ -332,12 +332,26 @@ describeDb('academic access and session integration', () => {
       .send({ vark: 'VISUAL' })
       .expect(200);
 
+    // The Account tab uses the same endpoint to replace the account-level
+    // preference; it is no longer locked to the first session value.
     const switched = await request(app)
       .post('/api/v1/auth/vark')
       .set('Authorization', bearer(session.accessToken))
       .send({ vark: 'AURAL' })
-      .expect(409);
-    expect(switched.body.error.code).toBe('VARK_ALREADY_SET');
+      .expect(200);
+    expect(switched.body.data).toEqual({ activeVark: 'AURAL', locked: false });
+
+    const me = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', bearer(session.accessToken))
+      .expect(200);
+    expect(me.body.data.activeVark).toBe('AURAL');
+
+    const stored = await getPool().query<{ vark_type: string | null }>(
+      'SELECT vark_type FROM users WHERE id = $1',
+      [me.body.data.id],
+    );
+    expect(stored.rows[0]!.vark_type).toBe('AURAL');
   });
 
   it('closes a graded student answer when the enrollment is LEFT and restores it on reactivation', async () => {
@@ -680,5 +694,148 @@ describeDb('academic access and session integration', () => {
       .expect(204);
     const twoHundred = await loginAs(app, '2025000001', 'z'.repeat(200));
     expect(twoHundred.user.mustChangePassword).toBe(false);
+  });
+
+  it('closes and restores academic access on the same session when the Admin marks the enrollment LEFT', async () => {
+    await createCaseOnly();
+    const student = await loginStudent('2025000001', 'KINESTHETIC');
+    const submissionId = await submitCase(student.accessToken);
+
+    // Access works before the Admin removes the student from the class.
+    await request(app)
+      .get('/api/v1/topics')
+      .set('Authorization', bearer(student.accessToken))
+      .expect(200);
+    await request(app)
+      .get('/api/v1/student/dashboard')
+      .set('Authorization', bearer(student.accessToken))
+      .expect(200);
+
+    const admin = await loginAs(app, TEST_ADMIN_LOGIN_ID, ADMIN_PASSWORD);
+    const before = await request(app)
+      .get('/api/v1/admin/users/' + studentId)
+      .set('Authorization', bearer(admin.accessToken))
+      .expect(200);
+    expect(before.body.data.status).toBe('ACTIVE');
+    expect(before.body.data.enrollmentStatus).toBe('ACTIVE');
+
+    const enrollmentId = (
+      await getPool().query<{ id: string }>(
+        'SELECT id FROM enrollments WHERE student_id = $1 AND class_id = $2',
+        [studentId, classId],
+      )
+    ).rows[0]!.id;
+
+    await request(app)
+      .patch('/api/v1/admin/enrollments/' + enrollmentId)
+      .set('Authorization', bearer(admin.accessToken))
+      .send({ status: 'LEFT' })
+      .expect(200);
+
+    // The account stays ACTIVE; only membership is revoked. The API must expose
+    // both fields independently for the Android status label.
+    const removed = await request(app)
+      .get('/api/v1/admin/users/' + studentId)
+      .set('Authorization', bearer(admin.accessToken))
+      .expect(200);
+    expect(removed.body.data.status).toBe('ACTIVE');
+    expect(removed.body.data.enrollmentStatus).toBe('LEFT');
+
+    const blockedTopics = await request(app)
+      .get('/api/v1/topics')
+      .set('Authorization', bearer(student.accessToken))
+      .expect(403);
+    expect(blockedTopics.body.error.code).toBe('NOT_ENROLLED');
+    const blockedDashboard = await request(app)
+      .get('/api/v1/student/dashboard')
+      .set('Authorization', bearer(student.accessToken))
+      .expect(403);
+    expect(blockedDashboard.body.error.code).toBe('NOT_ENROLLED');
+    const blockedSubmission = await request(app)
+      .get('/api/v1/submissions/' + submissionId)
+      .set('Authorization', bearer(student.accessToken))
+      .expect(403);
+    expect(blockedSubmission.body.error.code).toBe('ENROLLMENT_INACTIVE');
+
+    // Identity stays available for an ACTIVE account.
+    await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', bearer(student.accessToken))
+      .expect(200);
+
+    // The authorised lecturer still reads the stored history.
+    const lecturer = await loginAs(app, '1990010001', LECTURER_PASSWORD);
+    const history = await request(app)
+      .get('/api/v1/submissions/' + submissionId)
+      .set('Authorization', bearer(lecturer.accessToken))
+      .expect(200);
+    expect(history.body.data.answerText).toContain('pengujian akses');
+
+    await request(app)
+      .patch('/api/v1/admin/enrollments/' + enrollmentId)
+      .set('Authorization', bearer(admin.accessToken))
+      .send({ status: 'ACTIVE' })
+      .expect(200);
+
+    // The same pre-existing student session is enough: access is restored
+    // without a new login.
+    await request(app)
+      .get('/api/v1/topics')
+      .set('Authorization', bearer(student.accessToken))
+      .expect(200);
+    await request(app)
+      .get('/api/v1/student/dashboard')
+      .set('Authorization', bearer(student.accessToken))
+      .expect(200);
+    await request(app)
+      .get('/api/v1/submissions/' + submissionId)
+      .set('Authorization', bearer(student.accessToken))
+      .expect(200);
+
+    // A new login also works for the still-ACTIVE account. It is checked last
+    // because a successful login revokes the older session used above.
+    const relogin = await loginAs(app, '2025000001', STUDENT_PASSWORD);
+    expect(relogin.user.id).toBe(studentId);
+  });
+
+  it('R2-05 allows a new login while the enrollment is LEFT but denies academic access', async () => {
+    const admin = await loginAs(app, TEST_ADMIN_LOGIN_ID, ADMIN_PASSWORD);
+    const enrollmentId = (
+      await getPool().query<{ id: string }>(
+        'SELECT id FROM enrollments WHERE student_id = $1 AND class_id = $2',
+        [otherStudentId, classId],
+      )
+    ).rows[0]!.id;
+
+    await request(app)
+      .patch('/api/v1/admin/enrollments/' + enrollmentId)
+      .set('Authorization', bearer(admin.accessToken))
+      .send({ status: 'LEFT' })
+      .expect(200);
+
+    // Login, password gate, and VARK still work for an ACTIVE account with
+    // LEFT membership; only academic data is closed.
+    const leftSession = await loginStudent('2025000002', 'VISUAL');
+    await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', bearer(leftSession.accessToken))
+      .expect(200);
+    const blocked = await request(app)
+      .get('/api/v1/topics')
+      .set('Authorization', bearer(leftSession.accessToken))
+      .expect(403);
+    expect(blocked.body.error.code).toBe('NOT_ENROLLED');
+
+    await request(app)
+      .patch('/api/v1/admin/enrollments/' + enrollmentId)
+      .set('Authorization', bearer(admin.accessToken))
+      .send({ status: 'ACTIVE' })
+      .expect(200);
+
+    // The session created while LEFT is enough once membership is restored.
+    await request(app)
+      .get('/api/v1/topics')
+      .set('Authorization', bearer(leftSession.accessToken))
+      .expect(200);
   });
 });

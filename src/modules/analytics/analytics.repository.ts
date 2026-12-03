@@ -118,10 +118,11 @@ export interface LegacyPopulationRow {
 /**
  * Populasi field kompatibilitas `notRespondedCount` dengan definisi existing
  * (sebelum FR-030): mahasiswa dengan enrollment ACTIVE di kelas yang memiliki
- * nilai feedback pada topik untuk filter ATAU sesi aktif terakhir ber-VARK
- * Visual/Audio/Read-Write yang cocok dengan filter. Mahasiswa dengan sesi
- * Kinesthetic tidak masuk populasi ini. Query terpisah agar statistik kategori
- * asal FR-029–033 (yang memakai seluruh populasi kelas) tidak berubah.
+ * nilai feedback pada topik untuk filter ATAU preferensi VARK akun saat ini
+ * Visual/Audio/Read-Write yang cocok dengan filter. Mahasiswa dengan
+ * preferensi Kinesthetic tidak masuk populasi ini. Query terpisah agar
+ * statistik kategori asal FR-029–033 (yang memakai seluruh populasi kelas)
+ * tidak berubah.
  */
 export async function listLegacyFeedbackPopulation(
   client: PoolClient,
@@ -137,16 +138,6 @@ export async function listLegacyFeedbackPopulation(
       SELECT DISTINCT u.id AS student_id
       FROM enrollments e
       JOIN users u ON u.id = e.student_id AND u.status = 'ACTIVE'
-      LEFT JOIN LATERAL (
-        SELECT s.vark_type
-        FROM auth_sessions s
-        WHERE s.user_id = u.id
-          AND s.is_active = true
-          AND s.revoked_at IS NULL
-          AND s.vark_type IS NOT NULL
-        ORDER BY s.last_seen_at DESC
-        LIMIT 1
-      ) sess ON true
       LEFT JOIN feedback f
         ON f.student_id = u.id
        AND f.topic_id = $1
@@ -156,8 +147,8 @@ export async function listLegacyFeedbackPopulation(
         AND (
           f.value IS NOT NULL
           OR (
-            sess.vark_type IN ('VISUAL', 'AURAL', 'READ_WRITE')
-            AND ($3::text IS NULL OR sess.vark_type = $3)
+            u.vark_type IN ('VISUAL', 'AURAL', 'READ_WRITE')
+            AND ($3::text IS NULL OR u.vark_type = $3)
           )
         )
         AND ($4::uuid IS NULL OR u.id = $4)
@@ -194,8 +185,8 @@ export async function listKinestheticScores(
 
 /**
  * Field kompatibilitas API `notSubmittedCount`. Definisi dipertahankan seperti
- * implementasi sebelumnya: mahasiswa dengan enrollment ACTIVE dan sesi
- * Kinesthetic aktif yang belum mengirim jawaban studi kasus topik ini.
+ * implementasi sebelumnya: mahasiswa dengan enrollment ACTIVE dan preferensi
+ * VARK akun Kinesthetic yang belum mengirim jawaban studi kasus topik ini.
  * Field ini di luar metrik resmi dosen (C1-05) dan terpisah dari status
  * individu FR-048.
  */
@@ -208,16 +199,6 @@ export async function countKinestheticNotSubmitted(
       SELECT count(*)::text AS count
       FROM enrollments e
       JOIN users u ON u.id = e.student_id AND u.status = 'ACTIVE'
-      LEFT JOIN LATERAL (
-        SELECT s.vark_type
-        FROM auth_sessions s
-        WHERE s.user_id = u.id
-          AND s.is_active = true
-          AND s.revoked_at IS NULL
-          AND s.vark_type = 'KINESTHETIC'
-        ORDER BY s.last_seen_at DESC
-        LIMIT 1
-      ) sess ON true
       LEFT JOIN case_studies cs
         ON cs.topic_id = $1
        AND cs.deleted_at IS NULL
@@ -226,7 +207,7 @@ export async function countKinestheticNotSubmitted(
        AND sub.student_id = u.id
       WHERE e.class_id = $2
         AND e.status = 'ACTIVE'
-        AND sess.vark_type = 'KINESTHETIC'
+        AND u.vark_type = 'KINESTHETIC'
         AND sub.id IS NULL
     `,
     [input.topicId, input.classId],

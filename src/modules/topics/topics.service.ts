@@ -30,6 +30,8 @@ export interface TopicResponse {
   sortOrder: number;
   status: 'DRAFT' | 'PUBLISHED';
   materialAvailable: boolean;
+  caseAvailable: boolean | null;
+  availableVarkTypes: VarkType[] | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -69,6 +71,8 @@ function toTopic(row: repo.TopicRow): TopicResponse {
     sortOrder: row.sort_order,
     status: row.status,
     materialAvailable: row.material_available ?? false,
+    caseAvailable: row.case_available ?? null,
+    availableVarkTypes: row.available_vark_types ?? null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
@@ -114,8 +118,9 @@ async function requireTopicOwnership(
   client: Parameters<typeof repo.findTopicForLecturer>[0],
   topicId: string,
   lecturerId: string,
+  includeMaterialCategories = false,
 ): Promise<repo.TopicRow> {
-  const topic = await repo.findTopicForLecturer(client, topicId, lecturerId);
+  const topic = await repo.findTopicForLecturer(client, topicId, lecturerId, includeMaterialCategories);
   if (!topic) throw notFound('TOPIC_NOT_FOUND', 'Topik tidak ditemukan.');
   return topic;
 }
@@ -171,7 +176,7 @@ export async function getTopicForStudent(
   vark: VarkType,
 ): Promise<TopicResponse> {
   return withTransaction(async (client) => {
-    const topic = await repo.findTopicForStudent(client, topicId, studentId, vark);
+    const topic = await repo.findTopicForStudent(client, topicId, studentId, vark, true);
     if (!topic) throw notFound('TOPIC_NOT_FOUND', 'Topik tidak ditemukan.');
     return toTopic(topic);
   });
@@ -217,7 +222,7 @@ export async function getTopicForLecturer(
   lecturerId: string,
 ): Promise<TopicResponse> {
   return withTransaction(async (client) => {
-    const topic = await requireTopicOwnership(client, topicId, lecturerId);
+    const topic = await requireTopicOwnership(client, topicId, lecturerId, true);
     return toTopic(topic);
   });
 }

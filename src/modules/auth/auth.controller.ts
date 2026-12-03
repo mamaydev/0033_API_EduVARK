@@ -85,12 +85,13 @@ export const varkHandler: RequestHandler = async (req, res, next) => {
   try {
     const context = auth(req);
     const input = varkSchema.parse(req.body);
-    const vark = await authService.selectVark(
+    const vark = await authService.setVarkPreference(
       context.userId,
       context.sessionId,
       input.vark as VarkType,
     );
-    res.status(200).json({ data: { activeVark: vark, locked: true } });
+    // Preferensi tersimpan pada akun dan dapat diubah lagi dari tab Akun.
+    res.status(200).json({ data: { activeVark: vark, locked: false } });
   } catch (error) {
     next(error);
   }

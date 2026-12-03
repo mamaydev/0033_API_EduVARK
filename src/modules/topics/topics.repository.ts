@@ -13,7 +13,16 @@ export interface TopicRow {
   updated_at: Date;
   deleted_at: Date | null;
   material_available?: boolean;
+  case_available?: boolean | null;
+  available_vark_types?: VarkType[];
 }
+
+const MATERIAL_CATEGORIES = `ARRAY(
+  SELECT DISTINCT m.vark_type
+  FROM materials m
+  WHERE m.topic_id = t.id AND m.deleted_at IS NULL
+  ORDER BY m.vark_type
+) AS available_vark_types`;
 
 export interface MaterialRow {
   id: string;
@@ -132,7 +141,11 @@ export async function listTopicsForStudent(
           WHERE m.topic_id = t.id
             AND m.vark_type = $2
             AND m.deleted_at IS NULL
-        ) AS material_available
+        ) AS material_available,
+        CASE WHEN $2 = 'KINESTHETIC' THEN EXISTS (
+          SELECT 1 FROM case_studies cs
+          WHERE cs.topic_id = t.id AND cs.deleted_at IS NULL
+        ) END AS case_available
       FROM topics t
       WHERE t.class_id = $1
         AND t.status = 'PUBLISHED'
@@ -165,6 +178,7 @@ export async function findTopicForStudent(
   topicId: string,
   studentId: string,
   vark: VarkType,
+  includeCaseAvailability = false,
 ): Promise<TopicRow | null> {
   const result = await client.query<TopicRow>(
     `
@@ -177,6 +191,10 @@ export async function findTopicForStudent(
             AND m.vark_type = $3
             AND m.deleted_at IS NULL
         ) AS material_available
+        ${includeCaseAvailability ? `, CASE WHEN $3 = 'KINESTHETIC' THEN EXISTS (
+          SELECT 1 FROM case_studies cs
+          WHERE cs.topic_id = t.id AND cs.deleted_at IS NULL
+        ) END AS case_available` : ''}
       FROM topics t
       WHERE t.id = $1
         AND t.status = 'PUBLISHED'
@@ -207,7 +225,8 @@ export async function listTopicsForLecturer(
       SELECT
         t.id, t.class_id, t.created_by, t.title, t.description,
         t.sort_order, t.status, t.created_at, t.updated_at, t.deleted_at,
-        false AS material_available
+        false AS material_available,
+        ${MATERIAL_CATEGORIES}
       FROM topics t
       JOIN teaching_assignments ta
         ON ta.class_id = t.class_id AND ta.lecturer_id = $1
@@ -243,6 +262,7 @@ export async function findTopicForLecturer(
   client: PoolClient,
   topicId: string,
   lecturerId: string,
+  includeMaterialCategories = false,
 ): Promise<TopicRow | null> {
   const result = await client.query<TopicRow>(
     `
@@ -250,6 +270,7 @@ export async function findTopicForLecturer(
         t.id, t.class_id, t.created_by, t.title, t.description,
         t.sort_order, t.status, t.created_at, t.updated_at, t.deleted_at,
         false AS material_available
+        ${includeMaterialCategories ? ', ' + MATERIAL_CATEGORIES : ''}
       FROM topics t
       JOIN teaching_assignments ta
         ON ta.class_id = t.class_id AND ta.lecturer_id = $2

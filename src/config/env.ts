@@ -1,8 +1,77 @@
 import 'dotenv/config';
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 const emptyToUndefined = (value: unknown): unknown =>
   value === '' ? undefined : value;
+
+const TRUST_PROXY_ALIASES = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+/**
+ * Validasi satu entri dengan aturan yang sama seperti `proxy-addr`/Express:
+ * alias, IP, atau CIDR. Prefix 0 ditolak karena `proxy-addr` melempar
+ * "invalid range on address" saat Express mengompilasi trust proxy.
+ */
+function isValidTrustProxyEntry(entry: string): boolean {
+  if (TRUST_PROXY_ALIASES.has(entry)) return true;
+
+  const parts = entry.split('/');
+  if (parts.length > 2) return false;
+  const [address, prefix] = parts;
+  const version = isIP(address);
+  if (version !== 4 && version !== 6) return false;
+  // Node menerima zone ID IPv6 yang lebih longgar daripada ipaddr.js/proxy-addr;
+  // samakan dengan driver agar nilai lolos env tidak gagal di app.set().
+  if (version === 6 && address.includes('%')) {
+    const zoneId = address.slice(address.indexOf('%') + 1);
+    if (!/^[0-9a-z]+$/i.test(zoneId)) return false;
+  }
+  if (prefix === undefined) return true;
+  if (!/^\d+$/.test(prefix)) return false;
+  const maxPrefix = version === 4 ? 32 : 128;
+  const value = Number(prefix);
+  return value >= 1 && value <= maxPrefix;
+}
+
+/**
+ * Memvalidasi TRUST_PROXY: bilangan bulat hop yang aman, atau daftar
+ * IP/subnet/alias Express. String kosong/spasi berarti default lokal.
+ * Nilai tidak valid dilempar sebagai Error agar dilaporkan oleh schema env.
+ */
+export function parseTrustProxyValue(
+  value: string | undefined,
+): string | number | string[] | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed === '') return undefined;
+
+  if (/^\d+$/.test(trimmed)) {
+    const hops = Number(trimmed);
+    if (!Number.isSafeInteger(hops)) {
+      throw new Error(
+        'TRUST_PROXY: jumlah hop melebihi batas bilangan bulat aman',
+      );
+    }
+    return hops;
+  }
+
+  const entries = trimmed
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (entries.length === 0) {
+    throw new Error('TRUST_PROXY: daftar alamat tidak boleh kosong');
+  }
+  // Jangan sertakan nilai input mentah: pesan env bisa muncul di log startup.
+  for (const entry of entries) {
+    if (!isValidTrustProxyEntry(entry)) {
+      throw new Error(
+        'TRUST_PROXY: setiap entri harus berupa IP, subnet (CIDR), atau alias Express yang valid',
+      );
+    }
+  }
+  return entries;
+}
 
 const optionalString = z.preprocess(emptyToUndefined, z.string().optional());
 const optionalUrl = z.preprocess(emptyToUndefined, z.string().url().optional());
@@ -15,7 +84,22 @@ const EnvSchema = z
   .object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
+  // Penanda runtime Render. Platform menyuntikkan RENDER=true pada service yang
+  // di-deploy lewat Render, sehingga kebijakan TLS ketat tidak bergantung pada
+  // NODE_ENV yang bisa saja tidak diset. Nilai selain true/false ditolak.
+  RENDER: z.preprocess((value) => {
+    if (typeof value !== 'string') return value;
+    const normalized = value.trim().toLowerCase();
+    return normalized === '' ? undefined : normalized;
+  }, z.enum(['true', 'false']).default('false')),
   DATABASE_URL: z.string().min(1),
+  // TLS PostgreSQL. 'auto' menyalakan TLS untuk host terkelola (Supabase) atau
+  // connection string ber-sslmode=require/verify-*; 'require' selalu TLS;
+  // 'disable' mematikan TLS (hanya untuk database lokal/disposable).
+  DATABASE_SSL: z.enum(['auto', 'require', 'disable']).default('auto'),
+  // '0' mengikuti prosedur Gate C: sertifikat pooler Supabase tidak selalu bisa
+  // divalidasi otomatis. '1' mewajibkan validasi penuh (CA lewat NODE_EXTRA_CA_CERTS).
+  DATABASE_SSL_REJECT_UNAUTHORIZED: z.enum(['0', '1']).default('0'),
   JWT_ACCESS_SECRET: optionalSecret,
   JWT_REFRESH_SECRET: optionalSecret,
   ACCESS_TOKEN_TTL: z.string().default('15m'),
@@ -29,6 +113,23 @@ const EnvSchema = z
   R2_SIGNED_URL_TTL_SECONDS: z.coerce.number().int().positive().default(300),
   PUBLIC_API_BASE_URL: optionalUrl,
   CORS_ORIGINS: optionalString,
+  // Jumlah hop proxy tepercaya (bilangan bulat tidak negatif) atau daftar
+  // IP/subnet/alias Express (dipisah koma). Kosong/hanya spasi = perilaku lama
+  // (hanya alamat privat). Render memakai TRUST_PROXY=1.
+  TRUST_PROXY: z
+    .preprocess(emptyToUndefined, z.string().optional())
+    .transform((value, ctx) => {
+      try {
+        return parseTrustProxyValue(value);
+      } catch (error) {
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            error instanceof Error ? error.message : 'TRUST_PROXY tidak valid',
+        });
+        return undefined;
+      }
+    }),
   LOCAL_STORAGE_DIR: optionalString,
   MAX_UPLOAD_BYTES: z.coerce.number().int().positive().max(104857600).default(104857600),
   // Worker penghapusan objek penyimpanan. Interval 0 mematikan worker (dipakai

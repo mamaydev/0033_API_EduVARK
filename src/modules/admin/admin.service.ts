@@ -1,5 +1,6 @@
 import { withTransaction } from '../../db/transaction';
-import { conflict, notFound, unprocessable } from '../../lib/errors';
+import { AppError, conflict, forbidden, notFound, unauthorized, unprocessable } from '../../lib/errors';
+import { parseDurationMs } from '../../lib/duration';
 import {
   ACADEMIC_LOGIN_ID_MESSAGE,
   allocateAdminLoginId,
@@ -7,7 +8,12 @@ import {
 } from '../../lib/login-id';
 import { assertStrongPassword, hashPassword } from '../../lib/password';
 import { writeAudit } from '../../lib/audit';
-import { revokeAllSessions } from '../auth/auth.repository';
+import {
+  findSessionContextForUpdate,
+  findUserById,
+  revokeAllSessions,
+} from '../auth/auth.repository';
+import { decideSessionTtl } from '../auth/session-ttl';
 import type { UserRole } from '../../types/auth';
 import * as repo from './admin.repository';
 
@@ -144,6 +150,7 @@ export async function createUser(
     for (let attempt = 1; attempt <= ADMIN_ALLOCATION_ATTEMPTS; attempt += 1) {
       try {
         return await withTransaction(async (client) => {
+          await repo.lockAdminAccountMutations(client);
           const loginId = await allocateAdminLoginId(client);
           return insertAccount(client, {
             loginId,
@@ -249,6 +256,10 @@ export async function updateUser(
   for (let attempt = 1; attempt <= ADMIN_ALLOCATION_ATTEMPTS; attempt += 1) {
     try {
       return await withTransaction(async (client) => {
+        // Stable serialisation point for every Admin account mutation. It is
+        // taken before the Admin set, allocator, or session/audit locks so the
+        // documented order in admin.repository.ts cannot be inverted.
+        await repo.lockAdminAccountMutations(client);
         // Lock order is always the same: active Admin set first (ordered by
         // id), then the target row. Concurrent mutations then serialise on
         // one lock set, and every role/status decision below reads the
@@ -358,7 +369,18 @@ export async function resetPassword(
   const passwordHash = await hashPassword(temporaryPassword);
 
   await withTransaction(async (client) => {
-    const target = await repo.findAdminUserById(client, userId);
+    // resetPassword participates in the same serialisation point as every
+    // other Admin account mutation. Taking it first means reset/reset and
+    // reset/role-change/deactivation/reactivation requests queue on one lock
+    // instead of forming a row-lock cycle through the audit actor FK.
+    await repo.lockAdminAccountMutations(client);
+    // Follow the same lock order as updateUser/deactivateUser: the active
+    // Admin set (which reserves the audit actor row and its FK lock) first,
+    // the target row after. Locking only the target here could deadlock with
+    // updateUser when two admins reset/mutate each other, because the
+    // audit_logs.actor_id FK takes a shared users lock implicitly.
+    await repo.lockActiveAdmins(client);
+    const target = await repo.findAdminUserByIdForUpdate(client, userId);
     if (!target) throw notFound('USER_NOT_FOUND', 'Akun tidak ditemukan.');
 
     await repo.updatePassword(client, userId, passwordHash);
@@ -375,6 +397,8 @@ export async function resetPassword(
 
 export async function deactivateUser(userId: string, actorId: string): Promise<void> {
   await withTransaction(async (client) => {
+    // Same stable serialisation point as the other Admin account mutations.
+    await repo.lockAdminAccountMutations(client);
     // Same lock order as updateUser: active Admin set first, target row after.
     await repo.lockActiveAdmins(client);
     const target = await repo.findAdminUserByIdForUpdate(client, userId);
@@ -403,6 +427,86 @@ export async function deactivateUser(userId: string, actorId: string): Promise<v
       entityId: userId,
       metadata: {},
     });
+  });
+}
+
+async function assertActorCanReactivate(
+  client: TxClient,
+  actorId: string,
+  sessionId: string,
+): Promise<void> {
+  // The actor account row is already locked by the caller (users before
+  // auth_sessions). Re-read it under that lock: middleware state from before
+  // the transaction may have been overtaken while this request waited.
+  const actor = await findUserById(client, actorId);
+  if (!actor) throw unauthorized('SESSION_INVALID', 'Sesi tidak valid.');
+
+  const session = await findSessionContextForUpdate(client, sessionId);
+  if (!session || session.user_id !== actorId) {
+    throw unauthorized('SESSION_INVALID', 'Sesi tidak valid.');
+  }
+  if (!session.is_active || session.revoked_at !== null) {
+    throw unauthorized('SESSION_REVOKED', 'Sesi sudah dicabut.');
+  }
+  if (actor.status !== 'ACTIVE') {
+    throw unauthorized('SESSION_REVOKED', 'Akun tidak aktif.');
+  }
+
+  const idleMs = parseDurationMs(process.env.SESSION_IDLE_TTL, '8h');
+  if (decideSessionTtl(session.expires_at, session.last_seen_at, new Date(), idleMs) !== 'VALID') {
+    throw unauthorized('SESSION_EXPIRED', 'Sesi sudah berakhir.');
+  }
+
+  if (actor.role !== 'ADMIN') {
+    throw forbidden('FORBIDDEN', 'Anda tidak berwenang untuk aksi ini.');
+  }
+  if (actor.must_change_password) {
+    throw new AppError(
+      'PASSWORD_CHANGE_REQUIRED',
+      403,
+      'Ganti password terlebih dahulu sebelum melanjutkan.',
+    );
+  }
+}
+
+export async function reactivateUser(
+  userId: string,
+  actorId: string,
+  sessionId: string,
+): Promise<AdminUserResponse> {
+  return withTransaction(async (client) => {
+    // Stable Admin mutation lock first, then all account rows, then the actor
+    // session, then audit. The actor/session revalidation happens only after
+    // those locks so a revoked session, demoted/deactivated actor, password
+    // gate, or expired session observed after the wait wins over the stale
+    // middleware context and prevents the mutation.
+    await repo.lockAdminAccountMutations(client);
+    await repo.lockActiveAdmins(client);
+    const actorExists = await repo.lockUserRow(client, actorId);
+    if (!actorExists) throw unauthorized('SESSION_INVALID', 'Sesi tidak valid.');
+    const target = await repo.findAdminUserByIdForUpdate(client, userId);
+
+    await assertActorCanReactivate(client, actorId, sessionId);
+
+    if (!target) throw notFound('USER_NOT_FOUND', 'Akun tidak ditemukan.');
+
+    // Idempotent read: an already active account is returned as-is, without a
+    // second status write or audit event. The actor was still revalidated
+    // above, so an unauthorised caller cannot use this as a read oracle.
+    if (target.status === 'ACTIVE') {
+      return getAdminUser(client, userId);
+    }
+
+    await repo.updateStatus(client, userId, 'ACTIVE');
+    await writeAudit(client, {
+      actorId,
+      action: 'ACCOUNT_REACTIVATED',
+      entity: 'USER',
+      entityId: userId,
+      metadata: { previousStatus: 'INACTIVE', status: 'ACTIVE' },
+    });
+
+    return getAdminUser(client, userId);
   });
 }
 

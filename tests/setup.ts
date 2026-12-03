@@ -1,3 +1,6 @@
+// Unit test tidak boleh memuat backend/.env asli; dotenv/config membaca path ini
+// saat src/config/env.ts diimpor. Isolasi juga diverifikasi lewat perintah env.
+process.env.DOTENV_CONFIG_PATH = '/dev/null';
 process.env.NODE_ENV = 'test';
 process.env.LOG_LEVEL = process.env.LOG_LEVEL ?? 'silent';
 process.env.MAX_UPLOAD_BYTES = process.env.MAX_UPLOAD_BYTES ?? '1048576';

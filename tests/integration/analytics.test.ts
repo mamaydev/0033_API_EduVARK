@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app';
 import { resetLoginThrottle } from '../../src/lib/login-throttle';
 import { closeDb, createAdmin, createClass, createUser, resetDb } from '../helpers/db';
+import { getPool } from '../../src/db/client';
 import {
   createEnrollment,
   createMaterialLink,
@@ -171,7 +172,7 @@ describeDb('analytics integration', () => {
     expect(data.respondentCount).toBe(2);
     expect(data.mean).toBe(50);
     // Legacy population for category=VISUAL: students with Visual feedback
-    // (student1, student2) plus the active Visual session of student4.
+    // (student1, student2) plus student4's current Visual account preference.
     expect(data.notRespondedCount).toBe(1);
     expect(data.histogram).toEqual([
       { bucket: '0-20', count: 0 },
@@ -211,8 +212,8 @@ describeDb('analytics integration', () => {
     expect(data.category).toBeNull();
     expect(data.respondentCount).toBe(3);
     expect(data.mean).toBe(60);
-    // Legacy population without filter: everyone with V/A/R feedback or an
-    // active V/A/R session (student5 is Kinesthetic => excluded).
+    // Legacy population without filter: everyone with V/A/R feedback or a
+    // current V/A/R account preference (student5 is Kinesthetic => excluded).
     expect(data.notRespondedCount).toBe(1);
     expect(data.histogram).toEqual([
       { bucket: '0-20', count: 0 },
@@ -238,7 +239,7 @@ describeDb('analytics integration', () => {
     expect(data.kinesthetic.assessedCount).toBe(1);
     expect(data.kinesthetic.meanScore).toBe(80);
     expect(data.kinesthetic.notSubmittedCount).toBe(0);
-    // The Kinesthetic row of a Kinesthetic-session student is not mixed into
+    // The Kinesthetic row of a Kinesthetic-preference student is not mixed into
     // the V/A/R aggregate nor into the respondent count.
     expect(
       studentsFrom(response).find((row) => row.studentId === student5Id)?.vark,
@@ -299,7 +300,23 @@ describeDb('analytics integration', () => {
     expect(row).toMatchObject({ vark: 'VISUAL', feedback: { VISUAL: 40 } });
   });
 
-  it('reads a historical category even when the latest login VARK is different', async () => {
+  it('uses the account VARK, not the session snapshot, for the compatibility population', async () => {
+    // Snapshot in the active session deliberately disagrees with the account
+    // preference. Authorization/population must follow users.vark_type.
+    await getPool().query(
+      "UPDATE auth_sessions SET vark_type = 'AURAL' WHERE user_id = $1 AND is_active = true",
+      [student4Id],
+    );
+
+    const visual = await getAnalytics('?category=VISUAL');
+    expect(visual.body.data.notRespondedCount).toBe(1);
+
+    const aural = await getAnalytics('?category=AURAL');
+    expect(aural.body.data.notRespondedCount).toBe(0);
+    expect(aural.body.data.respondentCount).toBe(1);
+  });
+
+  it('reads a historical category even when the current account VARK is different', async () => {
     const student6Id = await createStudent('2025000006');
     const visualSession = await loginStudent('2025000006', 'VISUAL');
     await request(app)
@@ -307,7 +324,7 @@ describeDb('analytics integration', () => {
       .set('Authorization', bearer(visualSession.accessToken))
       .send({ value: 75 })
       .expect(200);
-    // Last login is Kinesthetic; the old API rejected this historical filter
+    // The account preference is now Kinesthetic; the old API rejected this historical filter
     // with VARK_MISMATCH although the stored Visual value still exists.
     await loginStudent('2025000006', 'KINESTHETIC');
 
@@ -348,26 +365,26 @@ describeDb('analytics integration', () => {
     expect(row?.feedback).not.toBeNull();
   });
 
-  it('restores the session-based respondent population for notRespondedCount', async () => {
+  it('restores the compatibility respondent population from account preferences', async () => {
     const readWriteNoFeedbackId = await createStudent('2025000007');
     await loginStudent('2025000007', 'READ_WRITE');
 
     const readWrite = await getAnalytics('?category=READ_WRITE');
     const rwData = readWrite.body.data;
-    // Legacy population for READ_WRITE: only the active Read-Write session of
-    // this student (nobody stored Read-Write feedback).
+    // Legacy population for READ_WRITE: only this student's current Read-Write
+    // account preference (nobody stored Read-Write feedback).
     expect(rwData.respondentCount).toBe(0);
     expect(rwData.mean).toBeNull();
     expect(rwData.notRespondedCount).toBe(1);
 
     const visual = await getAnalytics('?category=VISUAL');
     const visualData = visual.body.data;
-    // Visual feedback: student1 + student2 (responded). student4 has an active
-    // Visual session without feedback => the only non-respondent.
+    // Visual feedback: student1 + student2 (responded). student4 has a Visual
+    // account preference without feedback => the only non-respondent.
     expect(visualData.respondentCount).toBe(2);
     expect(visualData.notRespondedCount).toBe(1);
     // The class list itself stays the full FR-029 population (all 6 students,
-    // including the Read-Write session student just created).
+    // including the Read-Write preference student just created).
     expect(studentsFrom(visual)).toHaveLength(6);
     // Students outside the legacy population still appear as "belum merespons".
     expect(
@@ -379,13 +396,14 @@ describeDb('analytics integration', () => {
   });
 
   it('keeps notRespondedCount and notSubmittedCount as compatibility fields', async () => {
-    // Student 4 switches to a Kinesthetic session without submitting anything.
+    // Student 4 switches the account preference to Kinesthetic without
+    // submitting anything.
     await loginStudent('2025000004', 'KINESTHETIC');
 
     const response = await getAnalytics('?category=VISUAL');
     const data = response.body.data;
 
-    // student4 is now Kinesthetic-session and without feedback, so it is no
+    // student4 now has a Kinesthetic preference and no feedback, so it is no
     // longer part of the legacy Visual population; only student1/student2
     // remain there and both responded.
     expect(data.notRespondedCount).toBe(0);

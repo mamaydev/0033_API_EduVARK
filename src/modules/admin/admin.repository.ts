@@ -62,6 +62,41 @@ const USER_SELECT = `
   LEFT JOIN classes tc ON tc.id = ta.class_id
 `;
 
+/**
+ * Transaction-scoped advisory lock that serialises every Admin account
+ * mutation (Admin creation, role-boundary updates, password reset,
+ * deactivation, reactivation).
+ *
+ * Lock order for the participating paths is documented once here so the
+ * transactions cannot drift apart:
+ *
+ *   1. this Admin account mutation lock (advisory, xact-scoped)
+ *   2. active Admin rows in id order (`lockActiveAdmins`)
+ *   3. actor/target user rows
+ *   4. auth session row(s)
+ *   5. `audit_logs`
+ *
+ * The Admin identity allocator takes its own advisory lock *after* this one,
+ * so a create/update that allocates an Admin id can never invert the order.
+ * Distinct from the allocator key (812_345_679) and the migration lock
+ * (812_345_678).
+ */
+export const ADMIN_ACCOUNT_MUTATION_LOCK_ID = 812_345_680;
+
+export async function lockAdminAccountMutations(client: PoolClient): Promise<void> {
+  await client.query('SELECT pg_advisory_xact_lock($1)', [ADMIN_ACCOUNT_MUTATION_LOCK_ID]);
+}
+
+/**
+ * Lock one user row for the rest of the transaction. Used to pin the actor
+ * before its session is re-read, and to keep the actor account before the
+ * session in the documented lock order.
+ */
+export async function lockUserRow(client: PoolClient, userId: string): Promise<boolean> {
+  const result = await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
+  return (result.rowCount ?? 0) > 0;
+}
+
 export async function listUsers(
   client: PoolClient,
   filters: { q?: string; role?: UserRole; status?: 'ACTIVE' | 'INACTIVE' },
@@ -162,6 +197,12 @@ export async function updateUser(
       SET full_name = COALESCE($2, full_name),
           role = COALESCE($3, role),
           login_id = COALESCE($4, login_id),
+          -- VARK hanya bermakna untuk mahasiswa; perubahan role ke luar
+          -- STUDENT tidak boleh menyisakan preferensi yang menggantung.
+          vark_type = CASE
+            WHEN COALESCE($3::text, role) = 'STUDENT' THEN vark_type
+            ELSE NULL
+          END,
           updated_at = now()
       WHERE id = $1
     `,
