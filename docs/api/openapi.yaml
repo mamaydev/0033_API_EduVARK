@@ -1,0 +1,3900 @@
+openapi: 3.1.0
+info:
+  title: EduVARK API
+  version: 1.0.0
+  summary: Dokumentasi REST API EduVARK untuk aplikasi Android.
+  description: |
+    API REST **EduVARK** untuk aplikasi Android pembelajaran materi
+    Implementasi Basis Data (IBD) dengan preferensi VARK
+    (Visual, Aural, Read/Write, Kinesthetic).
+
+    **Base URL produksi:** `https://eduvark-backend.fly.dev/api/v1`
+
+    ## Format respons
+
+    - Sukses: `{ "data": ... }`
+    - Daftar: `{ "data": [...], "meta": { "page", "pageSize", "total" } }`
+    - Gagal: `{ "error": { "code", "message", "details", "requestId" } }`
+
+    ## Header
+
+    - `Authorization: Bearer <accessToken>` untuk endpoint terautentikasi.
+    - `X-EduVARK-Client-Version` wajib di produksi untuk seluruh `/api/v1`
+      kecuali endpoint health. Nilai berupa bilangan bulat minimal `2`.
+    - `X-Request-Id` opsional (pola `[A-Za-z0-9._-]{1,64}`). Server selalu
+      mengembalikan `X-Request-Id` pada respons.
+
+    ## Gate akun
+
+    - `403 PASSWORD_CHANGE_REQUIRED`: akun wajib mengganti password lebih dulu.
+    - `428 VARK_REQUIRED`: mahasiswa belum memilih VARK.
+
+    ## Batas layanan
+
+    - Rate limit umum: 1.800 permintaan per 5 menit per IP (`429`).
+    - Login: maksimal 5 kegagalan per identitas atau 20 per IP dalam 15 menit.
+    - Ganti password: maksimal 5 kegagalan dalam 15 menit.
+    - Unggah materi: maksimal 100 MB (default) dengan tipe PDF, PNG, JPEG, GIF,
+      MP3, M4A, WAV, OGG, MP4, atau WebM.
+    - Token akses berlaku 15 menit (default); refresh token dirotasi setiap
+      kali refresh.
+    - Sesi memiliki batas absolut 12 jam dan idle 8 jam (default).
+
+    ## Catatan
+
+    Seluruh contoh memakai data sintetis. Jangan mengirim token, password,
+    atau kredensial asli ke dokumentasi ini. Endpoint health juga tersedia di
+    luar base path pada `https://eduvark-backend.fly.dev/health` dan
+    `https://eduvark-backend.fly.dev/health/ready`.
+  contact:
+    name: Tim EduVARK
+  license:
+    name: Proyek Akademik EduVARK
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: https://eduvark-backend.fly.dev/api/v1
+    description: Produksi Fly.io
+security:
+  - bearerAuth: []
+tags:
+  - name: Info API
+    description: Informasi root API.
+  - name: Health
+    description: Pemeriksaan kesehatan layanan.
+  - name: Autentikasi
+    description: Login, sesi, password, dan preferensi VARK.
+  - name: Admin
+    description: Pengelolaan akun, role, status, dan enrollment.
+  - name: Mahasiswa
+    description: Ringkasan pembelajaran mahasiswa.
+  - name: Topik
+    description: Topik pembelajaran untuk mahasiswa dan dosen.
+  - name: Materi
+    description: Materi berkas dan tautan, termasuk unduhan terotorisasi.
+  - name: Feedback
+    description: Feedback mahasiswa per topik dan kategori VARK.
+  - name: Studi Kasus
+    description: Studi kasus Kinesthetic dan pengumpulan jawaban.
+  - name: Submission dan Penilaian
+    description: Detail submission dan penilaian dosen.
+  - name: Analytics
+    description: Rekap feedback dan nilai Kinesthetic per topik.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access token JWT dari `POST /auth/login` atau `POST /auth/refresh`.
+        Kirim sebagai `Authorization: Bearer <accessToken>`.
+  parameters:
+    ClientVersion:
+      name: X-EduVARK-Client-Version
+      in: header
+      required: true
+      description: |
+        Versi kontrak aplikasi. Wajib di produksi untuk seluruh `/api/v1`
+        kecuali health. Nilai bilangan bulat minimal `2`.
+      schema:
+        type: integer
+        minimum: 2
+        default: 2
+      example: 2
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: |
+        ID permintaan opsional. Bila valid, server memakainya sebagai
+        `requestId` pada envelope error dan header `X-Request-Id`.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9._-]{1,64}$'
+      example: req-contoh-001
+    Page:
+      name: page
+      in: query
+      required: false
+      description: Halaman data, dimulai dari 1.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+      example: 1
+    PageSize:
+      name: pageSize
+      in: query
+      required: false
+      description: Jumlah data per halaman (maksimal 100).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+      example: 20
+    TopicId:
+      name: id
+      in: path
+      required: true
+      description: ID topik (UUID).
+      schema:
+        type: string
+        format: uuid
+      example: 00000000-0000-4000-8000-000000000010
+    MaterialId:
+      name: id
+      in: path
+      required: true
+      description: ID materi (UUID).
+      schema:
+        type: string
+        format: uuid
+      example: 00000000-0000-4000-8000-000000000020
+    SubmissionId:
+      name: id
+      in: path
+      required: true
+      description: ID submission (UUID).
+      schema:
+        type: string
+        format: uuid
+      example: 00000000-0000-4000-8000-000000000030
+    CaseId:
+      name: id
+      in: path
+      required: true
+      description: ID studi kasus (UUID).
+      schema:
+        type: string
+        format: uuid
+      example: 00000000-0000-4000-8000-000000000040
+    UserId:
+      name: id
+      in: path
+      required: true
+      description: ID akun (UUID).
+      schema:
+        type: string
+        format: uuid
+      example: 00000000-0000-4000-8000-000000000001
+    EnrollmentId:
+      name: id
+      in: path
+      required: true
+      description: ID enrollment (UUID).
+      schema:
+        type: string
+        format: uuid
+      example: 00000000-0000-4000-8000-000000000050
+    Range:
+      name: Range
+      in: header
+      required: false
+      description: |
+        Rentang byte untuk unduhan sebagian, contoh `bytes=0-1023`. Format
+        selain satu rentang akan dijawab `416`.
+      schema:
+        type: string
+      example: bytes=0-1023
+    IfRange:
+      name: If-Range
+      in: header
+      required: false
+      description: |
+        ETag atau `Last-Modified` yang harus cocok agar `Range` diproses.
+        Bila tidak cocok, server mengirim isi penuh.
+      schema:
+        type: string
+    LegacyKey:
+      name: key
+      in: query
+      required: true
+      description: Kunci objek pada tautan transisi lama.
+      schema:
+        type: string
+      example: materials/contoh.pdf
+    LegacyExpires:
+      name: expires
+      in: query
+      required: true
+      description: Waktu kedaluwarsa tautan dalam detik Unix.
+      schema:
+        type: integer
+      example: 1767225600
+    LegacySignature:
+      name: signature
+      in: query
+      required: true
+      description: Tanda tangan tautan transisi lama.
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: Body JSON tidak dapat diparse.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: MALFORMED_JSON
+              message: Body JSON tidak valid.
+              details: []
+              requestId: req-contoh-001
+    Unauthorized:
+      description: |
+        Token tidak ada, tidak valid, kedaluwarsa, atau sesi tidak berlaku.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            tanpaToken:
+              value:
+                error:
+                  code: UNAUTHENTICATED
+                  message: Token akses diperlukan.
+                  details: []
+                  requestId: req-contoh-001
+            tokenKedaluwarsa:
+              value:
+                error:
+                  code: TOKEN_EXPIRED
+                  message: Token akses sudah kedaluwarsa.
+                  details: []
+                  requestId: req-contoh-001
+            sesiBerakhir:
+              value:
+                error:
+                  code: SESSION_EXPIRED
+                  message: Sesi sudah berakhir.
+                  details: []
+                  requestId: req-contoh-001
+    Forbidden:
+      description: |
+        Role tidak berwenang, akun tidak aktif, atau gate akun belum dipenuhi.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            role:
+              value:
+                error:
+                  code: FORBIDDEN
+                  message: Anda tidak berwenang untuk aksi ini.
+                  details: []
+                  requestId: req-contoh-001
+            gantiPassword:
+              value:
+                error:
+                  code: PASSWORD_CHANGE_REQUIRED
+                  message: Ganti password terlebih dahulu sebelum melanjutkan.
+                  details: []
+                  requestId: req-contoh-001
+            bukanKelas:
+              value:
+                error:
+                  code: CLASS_FORBIDDEN
+                  message: Anda bukan dosen kelas ini.
+                  details: []
+                  requestId: req-contoh-001
+    NotFound:
+      description: Sumber daya tidak ditemukan atau tidak dapat diakses.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: TOPIC_NOT_FOUND
+              message: Topik tidak ditemukan.
+              details: []
+              requestId: req-contoh-001
+    Conflict:
+      description: Permintaan bentrok dengan state akademik saat ini.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: ALREADY_SUBMITTED
+              message: Jawaban sudah pernah dikirim.
+              details: []
+              requestId: req-contoh-001
+    Unprocessable:
+      description: |
+        Validasi body/query/path gagal, atau aturan bisnis menolak data.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            validasi:
+              value:
+                error:
+                  code: VALIDATION_ERROR
+                  message: Data tidak valid.
+                  details:
+                    - path: body.title
+                      code: too_small
+                      message: Judul wajib diisi.
+                  requestId: req-contoh-001
+            aturanBisnis:
+              value:
+                error:
+                  code: INVALID_PASSWORD
+                  message: Password saat ini tidak sesuai.
+                  details: []
+                  requestId: req-contoh-001
+    PayloadTooLarge:
+      description: Ukuran unggahan melebihi batas.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: FILE_TOO_LARGE
+              message: Ukuran file melebihi batas.
+              details: []
+              requestId: req-contoh-001
+    RangeNotSatisfiable:
+      description: Rentang byte tidak dapat dipenuhi.
+      headers:
+        Content-Range:
+          description: Ukuran objek, misalnya `bytes */1048576`.
+          schema:
+            type: string
+        Accept-Ranges:
+          description: Selalu `bytes`.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: RANGE_NOT_SATISFIABLE
+              message: Rentang byte tidak dapat dipenuhi.
+              details:
+                size: 1048576
+              requestId: req-contoh-001
+    ClientVersionUnsupported:
+      description: Versi klien tidak memenuhi versi minimum yang didukung.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: CLIENT_VERSION_UNSUPPORTED
+              message: Versi aplikasi tidak didukung. Perbarui EduVARK sebelum melanjutkan.
+              details:
+                minSupportedVersion: 2
+                receivedVersion: null
+                header: x-eduvark-client-version
+              requestId: req-contoh-001
+    VarkRequired:
+      description: Mahasiswa belum memilih VARK.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: VARK_REQUIRED
+              message: Pilih VARK terlebih dahulu.
+              details: []
+              requestId: req-contoh-001
+    TooManyRequests:
+      description: Batas percobaan atau rate limit terlampaui.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            rateLimit:
+              value:
+                error:
+                  code: TOO_MANY_REQUESTS
+                  message: Terlalu banyak permintaan. Coba lagi beberapa saat lagi.
+                  details: []
+                  requestId: req-contoh-001
+            percobaanLogin:
+              value:
+                error:
+                  code: TOO_MANY_ATTEMPTS
+                  message: Terlalu banyak percobaan login. Coba lagi dalam 15 menit.
+                  details: []
+                  requestId: req-contoh-001
+    InternalError:
+      description: Kesalahan tak terduga pada server.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: Terjadi kesalahan pada server.
+              details: []
+              requestId: req-contoh-001
+    StorageUnavailable:
+      description: Penyimpanan materi sedang tidak tersedia.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: STORAGE_UNAVAILABLE
+              message: Penyimpanan materi sedang tidak tersedia.
+              details: []
+              requestId: req-contoh-001
+    ServiceUnavailable:
+      description: Layanan atau penyimpanan belum siap.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: DATABASE_UNAVAILABLE
+              message: Database belum siap.
+              details: []
+              requestId: req-contoh-001
+  schemas:
+    VarkType:
+      type: string
+      enum: [VISUAL, AURAL, READ_WRITE, KINESTHETIC]
+      description: Kategori preferensi VARK.
+    FeedbackCategory:
+      type: string
+      enum: [VISUAL, AURAL, READ_WRITE]
+      description: Kategori VARK yang memiliki feedback (tanpa Kinesthetic).
+    Role:
+      type: string
+      enum: [STUDENT, LECTURER, ADMIN]
+      description: Role akun.
+    AccountStatus:
+      type: string
+      enum: [ACTIVE, INACTIVE]
+      description: Status akun.
+    TopicStatus:
+      type: string
+      enum: [DRAFT, PUBLISHED]
+      description: Status publikasi topik.
+    SubmissionStatus:
+      type: string
+      enum:
+        - BELUM_MENGUMPULKAN
+        - TIDAK_MENGUMPULKAN
+        - MENUNGGU_PENILAIAN
+        - SUDAH_DINILAI
+      description: |
+        Status submission mahasiswa. `BELUM_MENGUMPULKAN` dan
+        `TIDAK_MENGUMPULKAN` bergantung pada deadline.
+    MaterialKind:
+      type: string
+      enum: [FILE, LINK]
+      description: Jenis materi.
+    FileDeletionOutcome:
+      type: string
+      enum: [NONE, COMPLETED, PENDING, SKIPPED, FAILED, UNKNOWN]
+      description: Status upaya penghapusan objek berkas lama.
+    ValidationIssue:
+      type: object
+      required: [path, code, message]
+      properties:
+        path:
+          type: string
+          description: Lokasi field yang gagal divalidasi.
+          examples: [body.title]
+        code:
+          type: string
+          description: Kode issue dari validator.
+          examples: [too_small]
+        message:
+          type: string
+          examples: [Judul wajib diisi.]
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details, requestId]
+          properties:
+            code:
+              type: string
+              description: Kode error yang stabil untuk penanganan klien.
+              examples: [VALIDATION_ERROR]
+            message:
+              type: string
+              description: Pesan error berbahasa Indonesia.
+              examples: [Data tidak valid.]
+            details:
+              description: |
+                Array detail validasi atau objek detail tambahan. Umumnya
+                berupa array kosong bila tidak ada detail.
+              oneOf:
+                - type: array
+                  items:
+                    $ref: '#/components/schemas/ValidationIssue'
+                - type: object
+                  additionalProperties: true
+            requestId:
+              type: string
+              description: ID permintaan untuk penelusuran log.
+              examples: [req-contoh-001]
+    PageMeta:
+      type: object
+      required: [page, pageSize, total]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+          examples: [1]
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+          examples: [20]
+        total:
+          type: integer
+          minimum: 0
+          examples: [3]
+    ApiInfo:
+      type: object
+      required: [name, version, status]
+      properties:
+        name:
+          type: string
+          examples: [EduVARK API]
+        version:
+          type: string
+          examples: [v1]
+        status:
+          type: string
+          examples: [foundation]
+    Health:
+      type: object
+      required: [status, service, timestamp]
+      properties:
+        status:
+          type: string
+          examples: [ok]
+        service:
+          type: string
+          examples: [eduvark-backend]
+        timestamp:
+          type: string
+          format: date-time
+          examples: ['2026-12-05T02:00:00.000Z']
+    User:
+      type: object
+      required:
+        - id
+        - loginId
+        - fullName
+        - role
+        - status
+        - mustChangePassword
+        - activeVark
+      properties:
+        id:
+          type: string
+          format: uuid
+        loginId:
+          type: string
+          description: NIM/NIDN 10–11 digit atau ID Admin sistem.
+          examples: ['20240140033']
+        fullName:
+          type: string
+          examples: [Mahasiswa Contoh]
+        role:
+          $ref: '#/components/schemas/Role'
+        status:
+          $ref: '#/components/schemas/AccountStatus'
+        mustChangePassword:
+          type: boolean
+          examples: [false]
+        activeVark:
+          description: VARK aktif pada akun; `null` bila belum dipilih.
+          oneOf:
+            - $ref: '#/components/schemas/VarkType'
+            - type: 'null'
+    AdminUser:
+      type: object
+      required:
+        - id
+        - loginId
+        - fullName
+        - role
+        - status
+        - mustChangePassword
+        - createdAt
+        - enrollmentId
+        - enrollmentStatus
+        - classCode
+        - className
+        - teachingAssignmentId
+        - teachingClassCode
+        - teachingClassName
+      properties:
+        id:
+          type: string
+          format: uuid
+        loginId:
+          type: string
+          examples: ['20240140033']
+        fullName:
+          type: string
+          examples: [Mahasiswa Contoh]
+        role:
+          $ref: '#/components/schemas/Role'
+        status:
+          $ref: '#/components/schemas/AccountStatus'
+        mustChangePassword:
+          type: boolean
+          examples: [true]
+        createdAt:
+          type: string
+          format: date-time
+          examples: ['2026-12-01T08:00:00.000Z']
+        enrollmentId:
+          oneOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+        enrollmentStatus:
+          description: Status enrollment; `null` bila akun bukan mahasiswa.
+          oneOf:
+            - type: string
+              enum: [ACTIVE, LEFT]
+            - type: 'null'
+        classCode:
+          oneOf:
+            - type: string
+            - type: 'null'
+          examples: [TI-5D]
+        className:
+          oneOf:
+            - type: string
+            - type: 'null'
+          examples: [Teknologi Informasi 5D]
+        teachingAssignmentId:
+          oneOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+        teachingClassCode:
+          oneOf:
+            - type: string
+            - type: 'null'
+          examples: [TI-5D]
+        teachingClassName:
+          oneOf:
+            - type: string
+            - type: 'null'
+          examples: [Teknologi Informasi 5D]
+    Topic:
+      type: object
+      required:
+        - id
+        - title
+        - description
+        - sortOrder
+        - status
+        - materialAvailable
+        - caseAvailable
+        - availableVarkTypes
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          examples: [Pengenalan Basis Data]
+        description:
+          oneOf:
+            - type: string
+            - type: 'null'
+          examples: [Konsep dasar basis data relasional.]
+        sortOrder:
+          type: integer
+          minimum: 0
+          examples: [0]
+        status:
+          $ref: '#/components/schemas/TopicStatus'
+        materialAvailable:
+          type: boolean
+          examples: [true]
+        caseAvailable:
+          description: |
+            Ketersediaan studi kasus pada daftar dan detail topik Mahasiswa
+            Kinesthetic. `null` bila informasi belum tersedia, termasuk pada
+            respons versi lama.
+          oneOf:
+            - type: boolean
+            - type: 'null'
+        availableVarkTypes:
+          description: |
+            Kategori VARK yang memiliki materi aktif pada daftar dan detail
+            topik Dosen. Array kosong berarti tidak ada materi; `null` bila
+            informasi belum tersedia, termasuk pada respons versi lama.
+          oneOf:
+            - type: array
+              items:
+                $ref: '#/components/schemas/VarkType'
+            - type: 'null'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    StudentDashboard:
+      type: object
+      required: [vark, availableMaterials, notCompletedMaterials]
+      properties:
+        vark:
+          $ref: '#/components/schemas/VarkType'
+        availableMaterials:
+          type: integer
+          minimum: 0
+          examples: [12]
+        notCompletedMaterials:
+          type: integer
+          minimum: 0
+          examples: [5]
+    Material:
+      type: object
+      required:
+        - id
+        - topicId
+        - vark
+        - title
+        - kind
+        - mime
+        - sizeBytes
+        - url
+        - contentUrl
+        - linkTargetUrl
+        - signedUrl
+        - expiresAt
+        - uploadedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        topicId:
+          type: string
+          format: uuid
+        vark:
+          $ref: '#/components/schemas/VarkType'
+        title:
+          type: string
+          examples: [Modul 1 - Pengenalan Basis Data]
+        kind:
+          $ref: '#/components/schemas/MaterialKind'
+        mime:
+          oneOf:
+            - type: string
+            - type: 'null'
+          examples: [application/pdf]
+        sizeBytes:
+          oneOf:
+            - type: integer
+              minimum: 0
+            - type: 'null'
+          examples: [1048576]
+        url:
+          description: URL tujuan untuk materi LINK; `null` untuk FILE.
+          oneOf:
+            - type: string
+              format: uri
+            - type: 'null'
+          examples: ['https://contoh.example/materi']
+        contentUrl:
+          description: Alamat unduh tetap untuk materi FILE.
+          oneOf:
+            - type: string
+            - type: 'null'
+          examples: [/api/v1/materials/00000000-0000-4000-8000-000000000020/content]
+        linkTargetUrl:
+          description: Alamat pembukaan tautan untuk materi LINK.
+          oneOf:
+            - type: string
+            - type: 'null'
+          examples: [/api/v1/materials/00000000-0000-4000-8000-000000000020/link-target]
+        signedUrl:
+          description: Selalu `null`; URL bertanda tangan tidak lagi diterbitkan.
+          type: 'null'
+        expiresAt:
+          description: Selalu `null`; alamat tetap tidak memiliki masa berlaku.
+          type: 'null'
+        uploadedAt:
+          type: string
+          format: date-time
+    Feedback:
+      type: object
+      required: [value, updatedAt]
+      properties:
+        value:
+          oneOf:
+            - type: integer
+              minimum: 0
+              maximum: 100
+            - type: 'null'
+          examples: [80]
+        updatedAt:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+    Case:
+      type: object
+      required:
+        - id
+        - topicId
+        - theory
+        - instructions
+        - deadlineAt
+        - deadlineWib
+        - status
+        - submittedAt
+        - score
+        - comment
+      properties:
+        id:
+          type: string
+          format: uuid
+        topicId:
+          type: string
+          format: uuid
+        theory:
+          oneOf:
+            - type: string
+            - type: 'null'
+          examples: [Teori normalisasi basis data.]
+        instructions:
+          type: string
+          examples: [Kerjakan studi kasus berikut dan jelaskan langkahnya.]
+        deadlineAt:
+          type: string
+          format: date-time
+          examples: ['2026-12-20T16:59:00.000Z']
+        deadlineWib:
+          type: string
+          description: Deadline dalam format Indonesia zona Asia/Jakarta.
+          examples: ['20 Des 2026, 23.59 WIB']
+        status:
+          $ref: '#/components/schemas/SubmissionStatus'
+        submittedAt:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+        score:
+          oneOf:
+            - type: integer
+            - type: 'null'
+          minimum: 0
+          maximum: 100
+          examples: [85]
+        comment:
+          oneOf:
+            - type: string
+            - type: 'null'
+          examples: [Analisis sudah tepat.]
+        answer:
+          oneOf:
+            - type: string
+            - type: 'null'
+          description: Jawaban mahasiswa; hanya relevan pada konteks tertentu.
+        gradedAt:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+        gradedBy:
+          oneOf:
+            - type: string
+            - type: 'null'
+          examples: [Dosen Contoh]
+        submissionCount:
+          type: integer
+          minimum: 0
+          description: Jumlah submission; hanya pada respons dosen.
+    SubmissionSummary:
+      type: object
+      required:
+        - studentId
+        - fullName
+        - loginId
+        - submissionId
+        - submittedAt
+        - status
+        - score
+      properties:
+        studentId:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+          examples: [Mahasiswa Contoh]
+        loginId:
+          type: string
+          examples: ['20240140033']
+        submissionId:
+          oneOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+        submittedAt:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+        status:
+          $ref: '#/components/schemas/SubmissionStatus'
+        score:
+          oneOf:
+            - type: integer
+            - type: 'null'
+          minimum: 0
+          maximum: 100
+    SubmissionDetail:
+      type: object
+      required:
+        - id
+        - caseStudyId
+        - topicId
+        - studentId
+        - studentName
+        - answerText
+        - submittedAt
+        - status
+        - score
+        - comment
+        - assessedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        caseStudyId:
+          type: string
+          format: uuid
+        topicId:
+          type: string
+          format: uuid
+        studentId:
+          type: string
+          format: uuid
+        studentName:
+          type: string
+          examples: [Mahasiswa Contoh]
+        answerText:
+          type: string
+          examples: [Jawaban studi kasus contoh.]
+        submittedAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [MENUNGGU_PENILAIAN, SUDAH_DINILAI]
+          description: |
+            Status submission yang sudah ada. `BELUM_MENGUMPULKAN` dan
+            `TIDAK_MENGUMPULKAN` tidak muncul pada detail submission.
+        score:
+          oneOf:
+            - type: integer
+            - type: 'null'
+          minimum: 0
+          maximum: 100
+        comment:
+          oneOf:
+            - type: string
+            - type: 'null'
+        assessedAt:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+    Assessment:
+      type: object
+      required: [id, submissionId, score, comment, assessedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        submissionId:
+          type: string
+          format: uuid
+        score:
+          type: integer
+          minimum: 0
+          maximum: 100
+          examples: [85]
+        comment:
+          oneOf:
+            - type: string
+            - type: 'null'
+        assessedAt:
+          type: string
+          format: date-time
+    HistogramBucket:
+      type: object
+      required: [bucket, count]
+      properties:
+        bucket:
+          type: string
+          enum: ['0-20', '21-40', '41-60', '61-80', '81-100']
+        count:
+          type: integer
+          minimum: 0
+    StudentFeedback:
+      type: object
+      required:
+        - studentId
+        - fullName
+        - loginId
+        - vark
+        - originCategories
+        - feedback
+      properties:
+        studentId:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+        loginId:
+          type: string
+        vark:
+          description: |
+            Kategori asal nilai feedback terbaru, atau `null` bila mahasiswa
+            belum pernah memberi feedback.
+          oneOf:
+            - $ref: '#/components/schemas/FeedbackCategory'
+            - type: 'null'
+        originCategories:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeedbackCategory'
+        feedback:
+          type: object
+          required: [VISUAL, AURAL, READ_WRITE]
+          properties:
+            VISUAL:
+              oneOf:
+                - type: integer
+                  minimum: 0
+                  maximum: 100
+                - type: 'null'
+            AURAL:
+              oneOf:
+                - type: integer
+                  minimum: 0
+                  maximum: 100
+                - type: 'null'
+            READ_WRITE:
+              oneOf:
+                - type: integer
+                  minimum: 0
+                  maximum: 100
+                - type: 'null'
+    TopicAnalytics:
+      type: object
+      required:
+        - topicId
+        - category
+        - studentId
+        - respondentCount
+        - mean
+        - histogram
+        - notRespondedCount
+        - aggregation
+        - definitions
+        - kinesthetic
+        - students
+      properties:
+        topicId:
+          type: string
+          format: uuid
+        category:
+          oneOf:
+            - $ref: '#/components/schemas/FeedbackCategory'
+            - type: 'null'
+        studentId:
+          oneOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+        respondentCount:
+          type: integer
+          minimum: 0
+        mean:
+          oneOf:
+            - type: number
+            - type: 'null'
+          examples: [78.5]
+        histogram:
+          type: array
+          items:
+            $ref: '#/components/schemas/HistogramBucket'
+        notRespondedCount:
+          type: integer
+          minimum: 0
+        aggregation:
+          type: string
+          description: Definisi agregasi yang dipakai.
+        definitions:
+          type: object
+          additionalProperties:
+            type: string
+        kinesthetic:
+          type: object
+          required: [assessedCount, meanScore, notSubmittedCount]
+          properties:
+            assessedCount:
+              type: integer
+              minimum: 0
+            meanScore:
+              oneOf:
+                - type: number
+                - type: 'null'
+            notSubmittedCount:
+              type: integer
+              minimum: 0
+        students:
+          type: array
+          items:
+            $ref: '#/components/schemas/StudentFeedback'
+    Enrollment:
+      type: object
+      required: [id, status, leftAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [ACTIVE, LEFT]
+        leftAt:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+    MaterialDeletion:
+      type: object
+      required: [id, fileDeletion]
+      properties:
+        id:
+          type: string
+          format: uuid
+        fileDeletion:
+          $ref: '#/components/schemas/FileDeletionOutcome'
+    MaterialReplacement:
+      type: object
+      required: [material, previousFileDeletion]
+      properties:
+        material:
+          $ref: '#/components/schemas/Material'
+        previousFileDeletion:
+          $ref: '#/components/schemas/FileDeletionOutcome'
+    LoginResult:
+      type: object
+      required:
+        - accessToken
+        - refreshToken
+        - expiresIn
+        - user
+        - varkRequired
+        - activeVark
+      properties:
+        accessToken:
+          type: string
+          description: Token akses JWT (contoh sintetis).
+        refreshToken:
+          type: string
+          description: Refresh token (contoh sintetis).
+        expiresIn:
+          type: integer
+          description: Masa berlaku access token dalam detik.
+          examples: [900]
+        user:
+          $ref: '#/components/schemas/User'
+        varkRequired:
+          type: boolean
+          description: "`true` bila mahasiswa belum memilih VARK."
+        activeVark:
+          oneOf:
+            - $ref: '#/components/schemas/VarkType'
+            - type: 'null'
+    TokenPair:
+      type: object
+      required: [accessToken, refreshToken, expiresIn]
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        expiresIn:
+          type: integer
+          examples: [900]
+    VarkResult:
+      type: object
+      required: [activeVark, locked]
+      properties:
+        activeVark:
+          $ref: '#/components/schemas/VarkType'
+        locked:
+          type: boolean
+          description: Selalu `false`; VARK dapat diubah dari tab Akun.
+          examples: [false]
+    CaseSubmissionResult:
+      type: object
+      required: [submissionId, submittedAt, status]
+      properties:
+        submissionId:
+          type: string
+          format: uuid
+        submittedAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [MENUNGGU_PENILAIAN]
+          description: |
+            Selalu `MENUNGGU_PENILAIAN`; submission baru belum memiliki nilai.
+    LinkTarget:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+          examples: ['https://contoh.example/materi']
+    ApiInfoResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/ApiInfo'
+    HealthResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Health'
+    LoginResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/LoginResult'
+    TokenPairResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/TokenPair'
+    UserResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/User'
+    VarkResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/VarkResult'
+    AdminUserResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/AdminUser'
+    AdminUserListResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUser'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+    EnrollmentResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Enrollment'
+    TopicResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Topic'
+    TopicListResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Topic'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+    MaterialResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Material'
+    MaterialListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Material'
+    StudentDashboardResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/StudentDashboard'
+    FeedbackResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Feedback'
+    CaseResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Case'
+    CaseSubmissionResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/CaseSubmissionResult'
+    SubmissionDetailResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/SubmissionDetail'
+    SubmissionSummaryListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubmissionSummary'
+    AssessmentResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/Assessment'
+    AnalyticsResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/TopicAnalytics'
+    MaterialDeletionResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/MaterialDeletion'
+    MaterialReplacementResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/MaterialReplacement'
+    LinkTargetResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: '#/components/schemas/LinkTarget'
+paths:
+  /:
+    get:
+      tags: [Info API]
+      summary: Informasi API
+      description: Mengembalikan nama, versi, dan status dasar API.
+      operationId: getApiInfo
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ClientVersion'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Informasi API.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiInfoResponse'
+              example:
+                data:
+                  name: EduVARK API
+                  version: v1
+                  status: foundation
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /health:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Health]
+      summary: Kesehatan layanan
+      description: |
+        Selalu tersedia tanpa autentikasi dan tanpa header versi klien.
+        Endpoint yang sama juga tersedia di luar base path pada `/health`.
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: Layanan hidup.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                data:
+                  status: ok
+                  service: eduvark-backend
+                  timestamp: '2026-12-05T02:00:00.000Z'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /health/ready:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Health]
+      summary: Kesiapan layanan
+      description: |
+        Memeriksa koneksi database. Tanpa autentikasi dan tanpa header versi
+        klien. Endpoint yang sama juga tersedia pada `/health/ready`.
+      operationId: getHealthReady
+      security: []
+      responses:
+        '200':
+          description: Layanan dan database siap.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                data:
+                  status: ready
+                  service: eduvark-backend
+                  timestamp: '2026-12-05T02:00:00.000Z'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /auth/login:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Autentikasi]
+      summary: Login
+      description: |
+        Login untuk seluruh role memakai NIM/NIDN 10–11 digit atau ID Admin
+        sistem. Sesi aktif sebelumnya dicabut dan sesi baru dibuat. Respons
+        memuat `varkRequired` untuk mahasiswa yang belum memilih VARK.
+
+        Percobaan gagal dibatasi 5 per identitas atau 20 per IP dalam 15 menit.
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [loginId, password]
+              properties:
+                loginId:
+                  type: string
+                  minLength: 1
+                  maxLength: 50
+                  examples: ['20240140033']
+                password:
+                  type: string
+                  minLength: 1
+                  format: password
+            examples:
+              mahasiswa:
+                value:
+                  loginId: '20240140033'
+                  password: CONTOH_PASSWORD
+      responses:
+        '200':
+          description: Login berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                data:
+                  accessToken: ACCESS_TOKEN_CONTOH
+                  refreshToken: REFRESH_TOKEN_CONTOH
+                  expiresIn: 900
+                  user:
+                    id: 00000000-0000-4000-8000-000000000001
+                    loginId: '20240140033'
+                    fullName: Mahasiswa Contoh
+                    role: STUDENT
+                    status: ACTIVE
+                    mustChangePassword: false
+                    activeVark: VISUAL
+                  varkRequired: false
+                  activeVark: VISUAL
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Kredensial tidak valid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INVALID_CREDENTIALS
+                  message: NIM/NIP/NIDN atau password tidak valid.
+                  details: []
+                  requestId: req-contoh-001
+        '403':
+          description: Akun tidak aktif.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: ACCOUNT_INACTIVE
+                  message: Akun tidak aktif.
+                  details: []
+                  requestId: req-contoh-001
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/refresh:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Autentikasi]
+      summary: Perbarui token
+      description: |
+        Menukar refresh token dengan pasangan token baru. Refresh token
+        dirotasi; token lama tidak dapat dipakai lagi.
+      operationId: refreshToken
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+                  minLength: 20
+            example:
+              refreshToken: REFRESH_TOKEN_CONTOH
+      responses:
+        '200':
+          description: Pasangan token baru.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPairResponse'
+              example:
+                data:
+                  accessToken: ACCESS_TOKEN_BARU_CONTOH
+                  refreshToken: REFRESH_TOKEN_BARU_CONTOH
+                  expiresIn: 900
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: |
+            Refresh token tidak valid atau sesi sudah berakhir.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                tidakValid:
+                  value:
+                    error:
+                      code: REFRESH_INVALID
+                      message: Refresh token tidak valid.
+                      details: []
+                      requestId: req-contoh-001
+                sesiBerakhir:
+                  value:
+                    error:
+                      code: SESSION_EXPIRED
+                      message: Sesi sudah berakhir. Silakan login ulang.
+                      details: []
+                      requestId: req-contoh-001
+        '403':
+          description: Akun tidak aktif.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: ACCOUNT_INACTIVE
+                  message: Akun tidak aktif.
+                  details: []
+                  requestId: req-contoh-001
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/logout:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Autentikasi]
+      summary: Logout
+      description: Mencabut sesi yang sedang dipakai. Tidak memerlukan body.
+      operationId: logout
+      responses:
+        '204':
+          description: Sesi dicabut; tidak ada body.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/me:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Autentikasi]
+      summary: Profil pengguna aktif
+      description: |
+        Mengembalikan profil pengguna beserta VARK aktif yang tersimpan pada
+        akun. `activeVark` bernilai `null` bila Mahasiswa belum memilih VARK.
+      operationId: getCurrentUser
+      responses:
+        '200':
+          description: Profil pengguna.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+              example:
+                data:
+                  id: 00000000-0000-4000-8000-000000000001
+                  loginId: '20240140033'
+                  fullName: Mahasiswa Contoh
+                  role: STUDENT
+                  status: ACTIVE
+                  mustChangePassword: false
+                  activeVark: VISUAL
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/change-password:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Autentikasi]
+      summary: Ganti password
+      description: |
+        Mengganti password akun sendiri. Seluruh sesi dicabut setelah berhasil,
+        sehingga pengguna harus login ulang. Endpoint ini tetap dapat dipakai
+        saat `mustChangePassword` bernilai `true`.
+      operationId: changePassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword, confirmPassword]
+              properties:
+                currentPassword:
+                  type: string
+                  minLength: 1
+                  format: password
+                newPassword:
+                  type: string
+                  minLength: 6
+                  maxLength: 200
+                  format: password
+                confirmPassword:
+                  type: string
+                  minLength: 6
+                  maxLength: 200
+                  format: password
+            example:
+              currentPassword: CONTOH_PASSWORD_LAMA
+              newPassword: CONTOH_PASSWORD_BARU
+              confirmPassword: CONTOH_PASSWORD_BARU
+      responses:
+        '204':
+          description: Password berhasil diganti; tidak ada body.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          description: |
+            Password saat ini salah, konfirmasi tidak sama, password sama
+            dengan yang lama, atau password terlalu lemah.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                passwordLama:
+                  value:
+                    error:
+                      code: INVALID_PASSWORD
+                      message: Password saat ini tidak sesuai.
+                      details: []
+                      requestId: req-contoh-001
+                konfirmasi:
+                  value:
+                    error:
+                      code: PASSWORD_CONFIRMATION_MISMATCH
+                      message: Konfirmasi password baru tidak sama.
+                      details: []
+                      requestId: req-contoh-001
+                dipakaiUlang:
+                  value:
+                    error:
+                      code: PASSWORD_REUSED
+                      message: Password baru harus berbeda dari password saat ini.
+                      details: []
+                      requestId: req-contoh-001
+                lemah:
+                  value:
+                    error:
+                      code: WEAK_PASSWORD
+                      message: Password minimal 6 karakter.
+                      details: []
+                      requestId: req-contoh-001
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/vark:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      tags: [Autentikasi]
+      summary: Simpan preferensi VARK
+      description: |
+        Memilih atau mengubah VARK mahasiswa. Hanya untuk role STUDENT dan
+        memerlukan password sudah diganti. Bersifat idempoten dan dapat diubah
+        lagi dari tab Akun.
+      operationId: setVarkPreference
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [vark]
+              properties:
+                vark:
+                  $ref: '#/components/schemas/VarkType'
+            example:
+              vark: VISUAL
+      responses:
+        '200':
+          description: VARK tersimpan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VarkResponse'
+              example:
+                data:
+                  activeVark: VISUAL
+                  locked: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /admin/users:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Admin]
+      summary: Daftar akun
+      description: |
+        Daftar akun dengan filter opsional. Hanya ADMIN dan password sudah
+        diganti.
+      operationId: listUsers
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: Pencarian teks pada nama atau ID login.
+          schema:
+            type: string
+            maxLength: 100
+        - name: role
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/Role'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/AccountStatus'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Daftar akun.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserListResponse'
+              example:
+                data:
+                  - id: 00000000-0000-4000-8000-000000000001
+                    loginId: '20240140033'
+                    fullName: Mahasiswa Contoh
+                    role: STUDENT
+                    status: ACTIVE
+                    mustChangePassword: true
+                    createdAt: '2026-12-01T08:00:00.000Z'
+                    enrollmentId: 00000000-0000-4000-8000-000000000050
+                    enrollmentStatus: ACTIVE
+                    classCode: TI-5D
+                    className: Teknologi Informasi 5D
+                    teachingAssignmentId: null
+                    teachingClassCode: null
+                    teachingClassName: null
+                meta:
+                  page: 1
+                  pageSize: 20
+                  total: 1
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Admin]
+      summary: Buat akun
+      description: |
+        Membuat akun baru. Untuk STUDENT/LECTURER, `loginId` wajib berupa
+        NIM/NIDN 10–11 digit. Untuk ADMIN, `loginId` diabaikan dan sistem
+        mengalokasikan ID `014014xxxxx`. Akun baru wajib mengganti password.
+      operationId: createUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fullName, role, temporaryPassword]
+              properties:
+                loginId:
+                  type: string
+                  maxLength: 50
+                  description: Wajib untuk STUDENT/LECTURER; diabaikan untuk ADMIN.
+                  examples: ['20240140034']
+                fullName:
+                  type: string
+                  minLength: 1
+                  maxLength: 150
+                  examples: [Mahasiswa Baru]
+                role:
+                  $ref: '#/components/schemas/Role'
+                temporaryPassword:
+                  type: string
+                  minLength: 6
+                  format: password
+            example:
+              loginId: '20240140034'
+              fullName: Mahasiswa Baru
+              role: STUDENT
+              temporaryPassword: CONTOH_PASSWORD_SEMENTARA
+      responses:
+        '201':
+          description: Akun dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: ID login sudah dipakai atau belum ada kelas aktif.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                idDipakai:
+                  value:
+                    error:
+                      code: LOGIN_ID_TAKEN
+                      message: NIM/NIP/NIDN sudah digunakan.
+                      details: []
+                      requestId: req-contoh-001
+                kelasKosong:
+                  value:
+                    error:
+                      code: NO_ACTIVE_CLASS
+                      message: Belum ada kelas aktif. Buat/seed kelas terlebih dahulu.
+                      details: []
+                      requestId: req-contoh-001
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/admin/users/{id}':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/UserId'
+    get:
+      tags: [Admin]
+      summary: Detail akun
+      description: Mengambil satu akun berdasarkan ID.
+      operationId: getUser
+      responses:
+        '200':
+          description: Detail akun.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Admin]
+      summary: Perbarui akun
+      description: |
+        Mengubah nama, role, atau ID login. Minimal satu field harus diisi.
+        Perpindahan dari ADMIN ke role akademik memerlukan `loginId` akademik
+        baru; perpindahan ke ADMIN mengalokasikan ID sistem. Sesi akun dicabut
+        bila role atau ID login berubah.
+      operationId: updateUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                fullName:
+                  type: string
+                  minLength: 1
+                  maxLength: 150
+                role:
+                  $ref: '#/components/schemas/Role'
+                loginId:
+                  type: string
+                  maxLength: 50
+                  description: |
+                    Wajib saat berpindah dari ADMIN ke role akademik; diabaikan
+                    saat target role ADMIN.
+            example:
+              fullName: Nama Diperbarui
+      responses:
+        '200':
+          description: Akun diperbarui.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/admin/users/{id}/reset-password':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/UserId'
+    post:
+      tags: [Admin]
+      summary: Reset password
+      description: |
+        Menetapkan password sementara baru dan mencabut seluruh sesi akun.
+        Akun wajib mengganti password pada login berikutnya.
+      operationId: resetUserPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [temporaryPassword]
+              properties:
+                temporaryPassword:
+                  type: string
+                  minLength: 6
+                  format: password
+            example:
+              temporaryPassword: CONTOH_PASSWORD_SEMENTARA_BARU
+      responses:
+        '204':
+          description: Password direset; tidak ada body.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/admin/users/{id}/deactivate':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/UserId'
+    post:
+      tags: [Admin]
+      summary: Nonaktifkan akun
+      description: |
+        Menonaktifkan akun dan mencabut seluruh sesinya. Admin tidak dapat
+        menonaktifkan akun sendiri atau admin aktif terakhir.
+      operationId: deactivateUser
+      responses:
+        '204':
+          description: Akun dinonaktifkan; tidak ada body.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Akun sendiri atau admin aktif terakhir tidak boleh dinonaktifkan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: LAST_ADMIN_PROTECTED
+                  message: Admin aktif terakhir tidak dapat dinonaktifkan.
+                  details: []
+                  requestId: req-contoh-001
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/admin/users/{id}/reactivate':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/UserId'
+    post:
+      tags: [Admin]
+      summary: Aktifkan kembali akun
+      description: |
+        Mengaktifkan akun INACTIVE. Bersifat idempoten: akun yang sudah ACTIVE
+        dikembalikan apa adanya. Sesi dan role aktor divalidasi ulang di dalam
+        transaksi.
+      operationId: reactivateUser
+      responses:
+        '200':
+          description: Akun aktif.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/admin/enrollments/{id}':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/EnrollmentId'
+    patch:
+      tags: [Admin]
+      summary: Ubah status enrollment
+      description: |
+        Menandai mahasiswa keluar (`LEFT`) atau aktif kembali (`ACTIVE`).
+        `leftAt` opsional dan default waktu sekarang saat `LEFT`.
+      operationId: updateEnrollment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [status]
+                  properties:
+                    status:
+                      type: string
+                      const: LEFT
+                    leftAt:
+                      type: string
+                      format: date-time
+                - type: object
+                  required: [status]
+                  properties:
+                    status:
+                      type: string
+                      const: ACTIVE
+            examples:
+              keluar:
+                value:
+                  status: LEFT
+                  leftAt: '2026-12-05T02:00:00.000Z'
+              aktif:
+                value:
+                  status: ACTIVE
+      responses:
+        '200':
+          description: Status enrollment diperbarui.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrollmentResponse'
+              example:
+                data:
+                  id: 00000000-0000-4000-8000-000000000050
+                  status: LEFT
+                  leftAt: '2026-12-05T02:00:00.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /student/dashboard:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Mahasiswa]
+      summary: Ringkasan dashboard mahasiswa
+      description: |
+        Jumlah materi yang tersedia dan belum selesai untuk VARK aktif. Hanya
+        STUDENT, password sudah diganti, dan VARK sudah dipilih.
+      operationId: getStudentDashboard
+      responses:
+        '200':
+          description: Ringkasan dashboard.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StudentDashboardResponse'
+              example:
+                data:
+                  vark: VISUAL
+                  availableMaterials: 12
+                  notCompletedMaterials: 5
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '428':
+          $ref: '#/components/responses/VarkRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /topics:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Topik]
+      summary: Daftar topik
+      description: |
+        Untuk STUDENT: topik terbit yang sesuai VARK dan kelas aktif. Untuk
+        LECTURER: topik milik kelas yang diampu. Keduanya memerlukan password
+        sudah diganti; mahasiswa juga memerlukan VARK.
+      operationId: listTopics
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Daftar topik.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicListResponse'
+              example:
+                data:
+                  - id: 00000000-0000-4000-8000-000000000010
+                    title: Pengenalan Basis Data
+                    description: Konsep dasar basis data relasional.
+                    sortOrder: 0
+                    status: PUBLISHED
+                    materialAvailable: true
+                    caseAvailable: null
+                    availableVarkTypes: null
+                    createdAt: '2026-12-01T08:00:00.000Z'
+                    updatedAt: '2026-12-02T09:30:00.000Z'
+                meta:
+                  page: 1
+                  pageSize: 20
+                  total: 1
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '428':
+          $ref: '#/components/responses/VarkRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/topics/{id}':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    get:
+      tags: [Topik]
+      summary: Detail topik
+      description: |
+        Detail satu topik. Mahasiswa hanya dapat membuka topik yang tersedia
+        untuk VARK dan kelasnya; dosen hanya topik kelas yang diampu.
+      operationId: getTopic
+      responses:
+        '200':
+          description: Detail topik.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '428':
+          $ref: '#/components/responses/VarkRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/topics/{id}/materials':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    get:
+      tags: [Materi]
+      summary: Daftar materi topik
+      description: |
+        Materi pada topik sesuai VARK mahasiswa, atau seluruh materi topik
+        untuk dosen pemilik kelas. Mahasiswa menerima `404 MATERIAL_NOT_AVAILABLE`
+        bila tidak ada materi yang cocok.
+      operationId: listTopicMaterials
+      responses:
+        '200':
+          description: Daftar materi.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialListResponse'
+              example:
+                data:
+                  - id: 00000000-0000-4000-8000-000000000020
+                    topicId: 00000000-0000-4000-8000-000000000010
+                    vark: VISUAL
+                    title: Modul 1 - Pengenalan Basis Data
+                    kind: FILE
+                    mime: application/pdf
+                    sizeBytes: 1048576
+                    url: null
+                    contentUrl: /api/v1/materials/00000000-0000-4000-8000-000000000020/content
+                    linkTargetUrl: null
+                    signedUrl: null
+                    expiresAt: null
+                    uploadedAt: '2026-12-01T08:05:00.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '428':
+          $ref: '#/components/responses/VarkRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/topics/{id}/feedback':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    get:
+      tags: [Feedback]
+      summary: Ambil feedback
+      description: |
+        Feedback mahasiswa untuk topik dan VARK aktif. Hanya STUDENT dengan
+        password sudah diganti dan VARK sudah dipilih. VARK Kinesthetic tidak
+        memiliki feedback (`403 FEEDBACK_NOT_APPLICABLE`).
+      operationId: getFeedback
+      responses:
+        '200':
+          description: Nilai feedback; `null` bila belum pernah diisi.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackResponse'
+              example:
+                data:
+                  value: 80
+                  updatedAt: '2026-12-03T10:00:00.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '428':
+          $ref: '#/components/responses/VarkRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [Feedback]
+      summary: Simpan feedback
+      description: |
+        Menyimpan atau memperbarui feedback 0–100 untuk topik dan VARK aktif.
+        Hanya STUDENT; Kinesthetic tidak berlaku.
+      operationId: saveFeedback
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+            example:
+              value: 80
+      responses:
+        '200':
+          description: Feedback tersimpan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '428':
+          $ref: '#/components/responses/VarkRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/topics/{id}/case':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    get:
+      tags: [Studi Kasus]
+      summary: Studi kasus mahasiswa
+      description: |
+        Studi kasus topik untuk mahasiswa dengan VARK Kinesthetic. VARK lain
+        menerima `403 VARK_MISMATCH`. `404 CASE_NOT_FOUND` bila studi kasus
+        belum tersedia.
+      operationId: getStudentCase
+      responses:
+        '200':
+          description: Studi kasus dan status submission.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseResponse'
+              example:
+                data:
+                  id: 00000000-0000-4000-8000-000000000040
+                  topicId: 00000000-0000-4000-8000-000000000010
+                  theory: Teori normalisasi basis data.
+                  instructions: Kerjakan studi kasus berikut dan jelaskan langkahnya.
+                  deadlineAt: '2026-12-20T16:59:00.000Z'
+                  deadlineWib: '20 Des 2026, 23.59 WIB'
+                  status: BELUM_MENGUMPULKAN
+                  submittedAt: null
+                  score: null
+                  comment: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '428':
+          $ref: '#/components/responses/VarkRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/topics/{id}/case/submission':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    post:
+      tags: [Studi Kasus]
+      summary: Kumpulkan jawaban studi kasus
+      description: |
+        Mengirim jawaban satu kali untuk studi kasus Kinesthetic. Jawaban
+        di-trim dan harus 1–10.000 karakter Unicode. Submission kedua ditolak.
+      operationId: submitCase
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answerText]
+              properties:
+                answerText:
+                  type: string
+                  minLength: 1
+                  maxLength: 10000
+            example:
+              answerText: Jawaban studi kasus contoh.
+      responses:
+        '201':
+          description: Jawaban diterima.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseSubmissionResponse'
+              example:
+                data:
+                  submissionId: 00000000-0000-4000-8000-000000000030
+                  submittedAt: '2026-12-05T02:00:00.000Z'
+                  status: MENUNGGU_PENILAIAN
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Deadline lewat atau jawaban sudah pernah dikirim.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                deadline:
+                  value:
+                    error:
+                      code: DEADLINE_PASSED
+                      message: Deadline pengumpulan telah lewat.
+                      details: []
+                      requestId: req-contoh-001
+                sudah:
+                  value:
+                    error:
+                      code: ALREADY_SUBMITTED
+                      message: Jawaban sudah pernah dikirim.
+                      details: []
+                      requestId: req-contoh-001
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '428':
+          $ref: '#/components/responses/VarkRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/submissions/{id}':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/SubmissionId'
+    get:
+      tags: [Submission dan Penilaian]
+      summary: Detail submission
+      description: |
+        Mahasiswa hanya dapat membuka submission miliknya dan memerlukan
+        enrollment ACTIVE. Dosen hanya submission pada kelas yang diampu.
+        Admin tidak memiliki akses akademik.
+      operationId: getSubmission
+      responses:
+        '200':
+          description: Detail submission.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmissionDetailResponse'
+              example:
+                data:
+                  id: 00000000-0000-4000-8000-000000000030
+                  caseStudyId: 00000000-0000-4000-8000-000000000040
+                  topicId: 00000000-0000-4000-8000-000000000010
+                  studentId: 00000000-0000-4000-8000-000000000001
+                  studentName: Mahasiswa Contoh
+                  answerText: Jawaban studi kasus contoh.
+                  submittedAt: '2026-12-05T02:00:00.000Z'
+                  status: MENUNGGU_PENILAIAN
+                  score: null
+                  comment: null
+                  assessedAt: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/submissions/{id}/assessment':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/SubmissionId'
+    post:
+      tags: [Submission dan Penilaian]
+      summary: Nilai submission
+      description: |
+        Memberi nilai final 0–100 dan komentar opsional. Hanya LECTURER pada
+        kelas yang diampu. Penilaian bersifat final; penilaian kedua ditolak.
+      operationId: createAssessment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [score]
+              properties:
+                score:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                  description: Bilangan bulat 0–100.
+                comment:
+                  oneOf:
+                    - type: string
+                      maxLength: 1000
+                    - type: 'null'
+            example:
+              score: 85
+              comment: Analisis sudah tepat.
+      responses:
+        '201':
+          description: Penilaian tersimpan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssessmentResponse'
+              example:
+                data:
+                  id: 00000000-0000-4000-8000-000000000060
+                  submissionId: 00000000-0000-4000-8000-000000000030
+                  score: 85
+                  comment: Analisis sudah tepat.
+                  assessedAt: '2026-12-05T03:00:00.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Submission sudah dinilai.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: ALREADY_ASSESSED
+                  message: Submission sudah dinilai dan bersifat final.
+                  details: []
+                  requestId: req-contoh-001
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/materials/{id}/content':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/MaterialId'
+      - $ref: '#/components/parameters/Range'
+      - $ref: '#/components/parameters/IfRange'
+    get:
+      tags: [Materi]
+      summary: Unduh isi materi berkas
+      description: |
+        Mengalirkan isi berkas setelah otorisasi diperiksa pada setiap
+        permintaan. Mahasiswa harus memiliki VARK yang sama dengan materi,
+        topik terbit, kelas aktif, dan enrollment ACTIVE. Dosen harus mengampu
+        kelas materi. Mendukung satu rentang byte dan `If-Range`.
+
+        Respons sukses berupa biner, bukan envelope JSON.
+      operationId: downloadMaterialContent
+      responses:
+        '200':
+          description: Isi berkas penuh.
+          headers:
+            Content-Type:
+              description: MIME berkas.
+              schema:
+                type: string
+            Content-Length:
+              description: Ukuran berkas dalam byte.
+              schema:
+                type: integer
+            Content-Disposition:
+              description: Nama berkas untuk unduhan.
+              schema:
+                type: string
+            Cache-Control:
+              description: Selalu `no-store`.
+              schema:
+                type: string
+            Vary:
+              description: Selalu `Authorization`.
+              schema:
+                type: string
+            Accept-Ranges:
+              description: Selalu `bytes`.
+              schema:
+                type: string
+            ETag:
+              description: ETag objek bila tersedia.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Sebagian isi berkas sesuai `Range`.
+          headers:
+            Content-Range:
+              description: Rentang yang dikirim.
+              schema:
+                type: string
+            Content-Length:
+              schema:
+                type: integer
+            Content-Disposition:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+            Vary:
+              description: Selalu `Authorization`.
+              schema:
+                type: string
+            Accept-Ranges:
+              schema:
+                type: string
+            ETag:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '416':
+          $ref: '#/components/responses/RangeNotSatisfiable'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '428':
+          $ref: '#/components/responses/VarkRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/StorageUnavailable'
+  '/materials/{id}/link-target':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/MaterialId'
+    get:
+      tags: [Materi]
+      summary: Tujuan tautan materi
+      description: |
+        Mengembalikan URL HTTPS tujuan materi LINK setelah otorisasi terkini.
+        Aplikasi membuka URL tanpa membawa kredensial EduVARK. URL non-HTTPS
+        ditolak.
+      operationId: getMaterialLinkTarget
+      responses:
+        '200':
+          description: URL tujuan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkTargetResponse'
+              example:
+                data:
+                  url: 'https://contoh.example/materi'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '428':
+          $ref: '#/components/responses/VarkRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /material-files:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Materi]
+      summary: Unduh tautan transisi lama
+      deprecated: true
+      description: |
+        Endpoint transisi untuk tautan bertanda tangan lama. Tidak memakai
+        Bearer token; otorisasi memakai `key`, `expires`, dan `signature`.
+        Klien baru harus memakai `GET /materials/{id}/content`. Endpoint ini
+        tidak tersedia bila penyimpanan bukan penyimpanan lokal.
+      operationId: downloadLegacyMaterialFile
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/LegacyKey'
+        - $ref: '#/components/parameters/LegacyExpires'
+        - $ref: '#/components/parameters/LegacySignature'
+      responses:
+        '200':
+          description: Isi berkas.
+          headers:
+            Cache-Control:
+              description: Selalu `no-store`.
+              schema:
+                type: string
+            Vary:
+              description: Selalu `Authorization`.
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '403':
+          description: Tautan tidak valid atau kedaluwarsa.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                tidakValid:
+                  value:
+                    error:
+                      code: SIGNED_URL_INVALID
+                      message: Tautan materi tidak valid.
+                      details: []
+                      requestId: req-contoh-001
+                kedaluwarsa:
+                  value:
+                    error:
+                      code: SIGNED_URL_EXPIRED
+                      message: Tautan materi sudah kedaluwarsa.
+                      details: []
+                      requestId: req-contoh-001
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/StorageUnavailable'
+  /lecturer/topics:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Topik]
+      summary: Daftar topik dosen
+      description: |
+        Daftar topik pada kelas yang diampu. Hanya LECTURER dengan password
+        sudah diganti. Dosen tanpa penugasan kelas menerima
+        `403 CLASS_FORBIDDEN`.
+      operationId: listLecturerTopics
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Daftar topik dosen.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Topik]
+      summary: Buat topik
+      description: |
+        Membuat topik baru berstatus DRAFT pada kelas yang diampu. Urutan
+        `sortOrder` opsional; bila kosong sistem menentukan urutan.
+      operationId: createTopic
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                description:
+                  type: string
+                  maxLength: 5000
+                sortOrder:
+                  type: integer
+                  minimum: 0
+            example:
+              title: Pengenalan Basis Data
+              description: Konsep dasar basis data relasional.
+              sortOrder: 0
+      responses:
+        '201':
+          description: Topik dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /lecturer/topics/reorder:
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    patch:
+      tags: [Topik]
+      summary: Urutkan topik
+      description: |
+        Menetapkan ulang urutan seluruh topik aktif pada kelas. Daftar harus
+        memuat semua topik aktif tanpa duplikat.
+      operationId: reorderTopics
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [topicIds]
+              properties:
+                topicIds:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items:
+                    type: string
+                    format: uuid
+            example:
+              topicIds:
+                - 00000000-0000-4000-8000-000000000010
+                - 00000000-0000-4000-8000-000000000011
+      responses:
+        '200':
+          description: Urutan disimpan.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [reordered]
+                    properties:
+                      reordered:
+                        type: boolean
+                        examples: [true]
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: |
+            Daftar tidak lengkap, duplikat, atau bukan UUID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOPIC_ORDER_INCOMPLETE
+                  message: Daftar urutan harus memuat seluruh topik aktif.
+                  details: []
+                  requestId: req-contoh-001
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/lecturer/topics/{id}':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    get:
+      tags: [Topik]
+      summary: Detail topik dosen
+      description: Detail topik milik kelas yang diampu.
+      operationId: getLecturerTopic
+      responses:
+        '200':
+          description: Detail topik.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Topik]
+      summary: Perbarui topik
+      description: Mengubah judul dan/atau deskripsi topik. Minimal satu field.
+      operationId: updateTopic
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                description:
+                  oneOf:
+                    - type: string
+                      maxLength: 5000
+                    - type: 'null'
+            example:
+              title: Pengenalan Basis Data (Revisi)
+      responses:
+        '200':
+          description: Topik diperbarui.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Topik]
+      summary: Arsipkan topik
+      description: |
+        Soft delete topik. Topik yang sudah memiliki submission atau nilai
+        tidak dapat dihapus dan harus di-unpublish.
+      operationId: deleteTopic
+      responses:
+        '204':
+          description: Topik diarsipkan; tidak ada body.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Topik sudah memiliki data akademik.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: TOPIC_HAS_ACADEMIC_DATA
+                  message: Topik sudah memiliki submission/nilai. Gunakan unpublish/arsip.
+                  details: []
+                  requestId: req-contoh-001
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/lecturer/topics/{id}/publish':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    post:
+      tags: [Topik]
+      summary: Terbitkan topik
+      description: Mengubah status topik menjadi PUBLISHED.
+      operationId: publishTopic
+      responses:
+        '200':
+          description: Topik diterbitkan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/lecturer/topics/{id}/unpublish':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    post:
+      tags: [Topik]
+      summary: Tarik topik
+      description: Mengubah status topik menjadi DRAFT.
+      operationId: unpublishTopic
+      responses:
+        '200':
+          description: Topik ditarik menjadi DRAFT.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopicResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/lecturer/topics/{id}/materials':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    get:
+      tags: [Materi]
+      summary: Daftar materi topik (dosen)
+      description: Mengembalikan seluruh materi topik milik kelas dosen.
+      operationId: listLecturerTopicMaterials
+      responses:
+        '200':
+          description: Daftar materi; dapat kosong.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/lecturer/topics/{id}/materials/file':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    post:
+      tags: [Materi]
+      summary: Unggah materi berkas
+      description: |
+        Mengunggah satu berkas materi. Body `multipart/form-data` dengan field
+        `file`, `title`, dan `vark`. Maksimal 100 MB (default). Tipe yang
+        diizinkan: PDF, PNG, JPEG, GIF, MP3, M4A, WAV, OGG, MP4, WebM; isi
+        berkas harus cocok dengan MIME-nya.
+      operationId: uploadFileMaterial
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, title, vark]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                vark:
+                  $ref: '#/components/schemas/VarkType'
+            encoding:
+              file:
+                contentType: application/pdf,image/png,image/jpeg,image/gif,audio/mpeg,audio/mp4,audio/wav,audio/ogg,video/mp4,video/webm
+      responses:
+        '201':
+          description: Materi berkas dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          description: |
+            Field tidak lengkap, berkas kosong, tipe tidak diizinkan, atau isi
+            berkas tidak cocok dengan MIME.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                fileKosong:
+                  value:
+                    error:
+                      code: FILE_REQUIRED
+                      message: File materi wajib diunggah.
+                      details: []
+                      requestId: req-contoh-001
+                tipe:
+                  value:
+                    error:
+                      code: INVALID_FILE_TYPE
+                      message: Tipe file tidak diizinkan. Gunakan PDF, gambar, audio, atau video.
+                      details: []
+                      requestId: req-contoh-001
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/StorageUnavailable'
+  '/lecturer/topics/{id}/materials/link':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    post:
+      tags: [Materi]
+      summary: Tambah materi tautan
+      description: |
+        Menambahkan materi berupa tautan HTTPS eksternal. URL wajib absolut
+        dan diawali `https://`.
+      operationId: createLinkMaterial
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, vark, url]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                vark:
+                  $ref: '#/components/schemas/VarkType'
+                url:
+                  type: string
+                  format: uri
+                  pattern: '^https://'
+            example:
+              title: Video Pengenalan Basis Data
+              vark: VISUAL
+              url: 'https://contoh.example/video'
+      responses:
+        '201':
+          description: Materi tautan dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/lecturer/materials/{id}':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/MaterialId'
+    patch:
+      tags: [Materi]
+      summary: Perbarui materi
+      description: Mengubah judul dan/atau kategori VARK materi.
+      operationId: updateMaterial
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                vark:
+                  $ref: '#/components/schemas/VarkType'
+            example:
+              title: Modul 1 - Pengenalan Basis Data (Revisi)
+      responses:
+        '200':
+          description: Materi diperbarui.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Materi]
+      summary: Hapus materi
+      description: |
+        Soft delete materi. Untuk materi FILE, objek penyimpanan dihapus
+        setelah commit; `fileDeletion` melaporkan hasilnya. Riwayat feedback
+        dan audit tetap disimpan.
+      operationId: deleteMaterial
+      responses:
+        '200':
+          description: Materi dihapus.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialDeletionResponse'
+              example:
+                data:
+                  id: 00000000-0000-4000-8000-000000000020
+                  fileDeletion: COMPLETED
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/lecturer/materials/{id}/file':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/MaterialId'
+    post:
+      tags: [Materi]
+      summary: Ganti berkas materi
+      description: |
+        Mengganti berkas pada materi FILE yang sama. Body
+        `multipart/form-data` dengan field `file`. Hanya materi FILE, maksimal
+        100 MB (default), dengan tipe dan pemeriksaan isi yang sama seperti
+        unggah materi berkas. Respons memuat materi terbaru dan status
+        penghapusan berkas lama.
+      operationId: replaceMaterialFile
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Berkas diganti.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaterialReplacementResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Materi berubah saat proses penggantian.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: MATERIAL_CHANGED
+                  message: Materi berubah saat proses ganti berkas. Muat ulang lalu coba lagi.
+                  details: []
+                  requestId: req-contoh-001
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '502':
+          $ref: '#/components/responses/StorageUnavailable'
+        '503':
+          description: |
+            Penggantian berkas belum dapat dimulai atau statusnya belum pasti.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                belumDimulai:
+                  value:
+                    error:
+                      code: STORAGE_REPLACEMENT_UNAVAILABLE
+                      message: Tidak dapat memulai penggantian berkas. Coba lagi.
+                      details: []
+                      requestId: req-contoh-001
+                belumPasti:
+                  value:
+                    error:
+                      code: REPLACEMENT_UNCERTAIN
+                      message: Perubahan berkas belum dapat dipastikan. Muat ulang materi; sistem akan merekonsiliasi otomatis.
+                      details: []
+                      requestId: req-contoh-001
+  '/lecturer/topics/{id}/case':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    get:
+      tags: [Studi Kasus]
+      summary: Studi kasus topik (dosen)
+      description: |
+        Mengambil studi kasus topik beserta jumlah submission. `data` bernilai
+        `null` bila studi kasus belum dibuat.
+      operationId: getLecturerCase
+      responses:
+        '200':
+          description: Studi kasus atau `null`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - $ref: '#/components/schemas/Case'
+                      - type: 'null'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [Studi Kasus]
+      summary: Buat atau perbarui studi kasus
+      description: |
+        Upsert studi kasus untuk topik. Deadline tidak dapat diubah setelah
+        ada submission (`409 DEADLINE_LOCKED`).
+      operationId: upsertCase
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [instructions, deadlineAt]
+              properties:
+                theory:
+                  oneOf:
+                    - type: string
+                      maxLength: 10000
+                    - type: 'null'
+                instructions:
+                  type: string
+                  minLength: 1
+                  maxLength: 10000
+                deadlineAt:
+                  type: string
+                  format: date-time
+            example:
+              theory: Teori normalisasi basis data.
+              instructions: Kerjakan studi kasus berikut dan jelaskan langkahnya.
+              deadlineAt: '2026-12-20T16:59:00.000Z'
+      responses:
+        '200':
+          description: Studi kasus tersimpan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Deadline terkunci karena sudah ada submission.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: DEADLINE_LOCKED
+                  message: Deadline terkunci karena sudah ada submission.
+                  details: []
+                  requestId: req-contoh-001
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/lecturer/cases/{id}/submissions':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/CaseId'
+    get:
+      tags: [Submission dan Penilaian]
+      summary: Daftar submission studi kasus
+      description: |
+        Daftar mahasiswa kelas beserta status submission untuk satu studi
+        kasus. Hanya dosen kelas tersebut.
+      operationId: listCaseSubmissions
+      responses:
+        '200':
+          description: Daftar submission.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmissionSummaryListResponse'
+              example:
+                data:
+                  - studentId: 00000000-0000-4000-8000-000000000001
+                    fullName: Mahasiswa Contoh
+                    loginId: '20240140033'
+                    submissionId: 00000000-0000-4000-8000-000000000030
+                    submittedAt: '2026-12-05T02:00:00.000Z'
+                    status: MENUNGGU_PENILAIAN
+                    score: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  '/lecturer/analytics/topics/{id}':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/TopicId'
+    get:
+      tags: [Analytics]
+      summary: Analytics topik
+      description: |
+        Rekap feedback Visual/Aural/Read-Write dan nilai Kinesthetic untuk
+        topik pada kelas yang diampu. Filter `category` membatasi kategori
+        feedback; `studentId` membatasi satu mahasiswa.
+      operationId: getTopicAnalytics
+      parameters:
+        - name: category
+          in: query
+          required: false
+          description: Batasi ke satu kategori feedback.
+          schema:
+            $ref: '#/components/schemas/FeedbackCategory'
+        - name: studentId
+          in: query
+          required: false
+          description: Batasi ke satu mahasiswa di kelas.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Rekap analytics.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalyticsResponse'
+              example:
+                data:
+                  topicId: 00000000-0000-4000-8000-000000000010
+                  category: null
+                  studentId: null
+                  respondentCount: 2
+                  mean: 78.5
+                  histogram:
+                    - bucket: 0-20
+                      count: 0
+                    - bucket: 21-40
+                      count: 0
+                    - bucket: 41-60
+                      count: 0
+                    - bucket: 61-80
+                      count: 1
+                    - bucket: 81-100
+                      count: 1
+                  notRespondedCount: 3
+                  aggregation: Rerata aritmetika feedback terbaru per mahasiswa-topik-kategori.
+                  definitions:
+                    respondentCount: Jumlah mahasiswa yang memiliki nilai feedback tersimpan.
+                    mean: Rerata nilai feedback pada cakupan filter.
+                  kinesthetic:
+                    assessedCount: 1
+                    meanScore: 85
+                    notSubmittedCount: 2
+                  students:
+                    - studentId: 00000000-0000-4000-8000-000000000001
+                      fullName: Mahasiswa Contoh
+                      loginId: '20240140033'
+                      vark: VISUAL
+                      originCategories: [VISUAL]
+                      feedback:
+                        VISUAL: 80
+                        AURAL: null
+                        READ_WRITE: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
