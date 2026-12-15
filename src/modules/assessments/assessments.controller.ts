@@ -22,6 +22,26 @@ export const listCaseSubmissionsHandler: RequestHandler = async (req, res, next)
   }
 };
 
+export const listArchivedCasesHandler: RequestHandler = async (req, res, next) => {
+  try {
+    const context = auth(req);
+    const result = await assessmentService.listArchivedCases(context.userId);
+    res.status(200).json({ data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listArchivedSubmissionsHandler: RequestHandler = async (req, res, next) => {
+  try {
+    const context = auth(req);
+    const result = await assessmentService.listArchivedSubmissions(context.userId);
+    res.status(200).json({ data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const getSubmissionHandler: RequestHandler = async (req, res, next) => {
   try {
     const context = auth(req);

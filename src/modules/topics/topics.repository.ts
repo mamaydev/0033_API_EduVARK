@@ -351,31 +351,12 @@ export async function setTopicStatus(
 export async function softDeleteTopic(
   client: PoolClient,
   topicId: string,
-): Promise<void> {
-  await client.query(
+): Promise<boolean> {
+  const result = await client.query(
     'UPDATE topics SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL',
     [topicId],
   );
-}
-
-export async function topicHasAcademicData(
-  client: PoolClient,
-  topicId: string,
-): Promise<boolean> {
-  const result = await client.query<{ exists: boolean }>(
-    `
-      SELECT EXISTS (
-        SELECT 1
-        FROM case_studies cs
-        WHERE cs.topic_id = $1
-          AND EXISTS (
-            SELECT 1 FROM submissions s WHERE s.case_study_id = cs.id
-          )
-      ) AS exists
-    `,
-    [topicId],
-  );
-  return result.rows[0]?.exists ?? false;
+  return (result.rowCount ?? 0) === 1;
 }
 
 export async function countLiveTopics(

@@ -1,6 +1,12 @@
 import { closePool, getPool } from '../../src/db/client';
 import { hashPassword } from '../../src/lib/password';
 import type { UserRole } from '../../src/types/auth';
+import { RESET_DB_SQL } from './reset-sql';
+import {
+  UnsafeRaceTargetError,
+  assertConnectionStringNotMarkedUnsafe,
+  assertConnectionStringSafeInMemory,
+} from './race-target';
 
 /**
  * Canonical Admin identity for integration tests. Admin identities are
@@ -30,26 +36,27 @@ function assertTestDatabase(): void {
 
 export async function resetDb(): Promise<void> {
   assertTestDatabase();
+  const url = process.env.DATABASE_URL;
+  if (url) {
+    try {
+      assertConnectionStringSafeInMemory(url);
+    } catch (error) {
+      if (error instanceof UnsafeRaceTargetError) throw error;
+      // URL yang tidak dapat diparse untuk penanda tetap mengikuti guard
+      // nama database yang sudah berjalan di atas.
+    }
+  }
   const client = await getPool().connect();
   try {
-    await client.query(
-      `
-        TRUNCATE TABLE
-          audit_logs,
-          assessments,
-          submissions,
-          feedback,
-          materials,
-          case_studies,
-          topics,
-          teaching_assignments,
-          enrollments,
-          auth_sessions,
-          classes,
-          users
-        RESTART IDENTITY CASCADE
-      `,
-    );
+    if (url) {
+      try {
+        await assertConnectionStringNotMarkedUnsafe(client, url);
+      } catch (error) {
+        if (error instanceof UnsafeRaceTargetError) throw error;
+        // Lihat catatan di atas: guard nama database tetap berlaku.
+      }
+    }
+    await client.query(RESET_DB_SQL);
   } finally {
     client.release();
   }

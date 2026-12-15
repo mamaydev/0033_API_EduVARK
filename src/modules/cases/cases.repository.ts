@@ -198,7 +198,14 @@ export async function lockCaseForSubmission(
        AND e.student_id = $2
        AND e.status = 'ACTIVE'
       WHERE cs.topic_id = $1 AND cs.deleted_at IS NULL
-      FOR UPDATE OF cs
+      -- FR-009/FR-025: kunci baris topik yang sama dengan UPDATE arsip.
+      -- Pengiriman yang menunggu arsip commit akan mengevaluasi ulang
+      -- deleted_at IS NULL dan berhenti menjadi CASE_NOT_FOUND. Sebaliknya,
+      -- arsip menunggu sampai pengiriman yang lebih dulu memegang lock commit.
+      -- Pengiriman mengunci baris case_studies dan topics dalam satu
+      -- statement; arsip hanya mengunci topics dan tidak pernah menunggu
+      -- case_studies, sehingga tidak ada siklus lock.
+      FOR UPDATE OF cs, t
     `,
     [topicId, studentId],
   );

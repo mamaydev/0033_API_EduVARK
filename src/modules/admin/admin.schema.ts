@@ -7,6 +7,9 @@ import {
 export const roleSchema = z.enum(['STUDENT', 'LECTURER', 'ADMIN']);
 export const statusSchema = z.enum(['ACTIVE', 'INACTIVE']);
 
+/** NFR-001: password 6–200 characters for Admin-issued temporary passwords. */
+const temporaryPasswordSchema = z.string().min(6).max(200);
+
 /**
  * Admin identities are system-issued: the caller never supplies one. Academic
  * accounts (students/lecturers) still require a 10–11 digit NIM/NIDN.
@@ -16,7 +19,7 @@ export const createUserSchema = z
     loginId: z.string().trim().max(50).optional(),
     fullName: z.string().trim().min(1).max(150),
     role: roleSchema,
-    temporaryPassword: z.string().min(6),
+    temporaryPassword: temporaryPasswordSchema,
   })
   .superRefine((value, context) => {
     if (value.role === 'ADMIN') {
@@ -51,7 +54,7 @@ export const updateUserSchema = z
   );
 
 export const resetPasswordSchema = z.object({
-  temporaryPassword: z.string().min(6),
+  temporaryPassword: temporaryPasswordSchema,
 });
 
 export const listUsersQuerySchema = z.object({

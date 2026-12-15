@@ -43,6 +43,26 @@ export interface AssessmentResult {
   assessedAt: string;
 }
 
+export interface ArchivedCaseSummary {
+  topicId: string;
+  title: string;
+  archivedAt: string;
+  caseId: string;
+  submissionCount: number;
+}
+
+export interface ArchivedSubmissionSummary {
+  submissionId: string;
+  caseStudyId: string;
+  topicId: string;
+  topicTitle: string;
+  submittedAt: string;
+  status: 'MENUNGGU_PENILAIAN' | 'SUDAH_DINILAI';
+  score: number | null;
+  comment: string | null;
+  assessedAt: string | null;
+}
+
 function statusFor(
   submissionId: string | null,
   score: number | null,
@@ -91,6 +111,40 @@ export async function listCaseSubmissions(
       submittedAt: row.submitted_at?.toISOString() ?? null,
       status: statusFor(row.submission_id, row.score, row.before_deadline),
       score: row.score,
+    }));
+  });
+}
+
+export async function listArchivedCases(
+  lecturerId: string,
+): Promise<ArchivedCaseSummary[]> {
+  return withTransaction(async (client) => {
+    const rows = await repo.listArchivedCasesForLecturer(client, lecturerId);
+    return rows.map((row) => ({
+      topicId: row.topic_id,
+      title: row.title,
+      archivedAt: row.archived_at.toISOString(),
+      caseId: row.case_id,
+      submissionCount: row.submission_count,
+    }));
+  });
+}
+
+export async function listArchivedSubmissions(
+  studentId: string,
+): Promise<ArchivedSubmissionSummary[]> {
+  return withTransaction(async (client) => {
+    const rows = await repo.listArchivedSubmissionsForStudent(client, studentId);
+    return rows.map((row) => ({
+      submissionId: row.submission_id,
+      caseStudyId: row.case_study_id,
+      topicId: row.topic_id,
+      topicTitle: row.topic_title,
+      submittedAt: row.submitted_at.toISOString(),
+      status: row.assessment_id ? 'SUDAH_DINILAI' : 'MENUNGGU_PENILAIAN',
+      score: row.score,
+      comment: row.comment,
+      assessedAt: row.assessed_at?.toISOString() ?? null,
     }));
   });
 }

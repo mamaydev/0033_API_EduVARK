@@ -334,6 +334,12 @@ export async function updateUser(
             previousRole: target.role,
             role: nextRole,
             loginIdChanged: nextLoginId !== undefined,
+            ...(nextLoginId !== undefined
+              ? {
+                  previousLoginId: target.login_id,
+                  newLoginId: nextLoginId,
+                }
+              : {}),
           },
         });
 

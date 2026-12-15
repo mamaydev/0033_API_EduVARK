@@ -25,4 +25,16 @@ describe('password policy', () => {
     await expect(verifyPassword(hash, password)).resolves.toBe(true);
     await expect(verifyPassword(hash, 'wrong1')).resolves.toBe(false);
   });
+
+  it('accepts exactly 200 characters and rejects 201', () => {
+    expect(() => assertStrongPassword('a'.repeat(200))).not.toThrow();
+
+    try {
+      assertStrongPassword('a'.repeat(201));
+      throw new Error('assertStrongPassword seharusnya menolak 201 karakter');
+    } catch (error) {
+      expect(error).toBeInstanceOf(AppError);
+      expect((error as AppError).code).toBe('WEAK_PASSWORD');
+    }
+  });
 });

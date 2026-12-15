@@ -27,6 +27,27 @@ const EXTENSION: Record<string, string> = {
   'video/webm': '.webm',
 };
 
+/**
+ * FR-012/AC-005: Android may report platform aliases for the same content.
+ * Normalize them before comparing with the byte-level detection result, so a
+ * valid WAV/M4A/MP3/JPEG is not rejected only because the client used an
+ * older alias. The canonical value is still the detected MIME.
+ */
+const MIME_ALIASES: Record<string, string> = {
+  'audio/x-wav': 'audio/wav',
+  'audio/wave': 'audio/wav',
+  'audio/vnd.wave': 'audio/wav',
+  'audio/x-m4a': 'audio/mp4',
+  'audio/mp3': 'audio/mpeg',
+  'image/jpg': 'image/jpeg',
+  'image/pjpeg': 'image/jpeg',
+};
+
+export function normalizeMime(mime: string): string {
+  const normalized = mime.trim().toLowerCase();
+  return MIME_ALIASES[normalized] ?? normalized;
+}
+
 export interface UploadedFileInput {
   buffer: Buffer;
   mimetype: string;
@@ -115,7 +136,7 @@ export function validateUploadedFile(file: UploadedFileInput): ValidatedFile {
     );
   }
 
-  if (file.mimetype !== detected) {
+  if (normalizeMime(file.mimetype) !== detected) {
     throw unprocessable(
       'INVALID_FILE_TYPE',
       'Tipe file tidak sesuai dengan isi file.',
