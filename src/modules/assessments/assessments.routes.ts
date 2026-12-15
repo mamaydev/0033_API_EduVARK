@@ -7,10 +7,20 @@ import {
 import {
   createAssessmentHandler,
   getSubmissionHandler,
+  listArchivedCasesHandler,
+  listArchivedSubmissionsHandler,
   listCaseSubmissionsHandler,
 } from './assessments.controller';
 
 export const assessmentsRouter = Router();
+
+assessmentsRouter.get(
+  '/student/archive/submissions',
+  authenticate,
+  requireRole('STUDENT'),
+  requirePasswordChanged,
+  listArchivedSubmissionsHandler,
+);
 
 assessmentsRouter.get(
   '/submissions/:id',
@@ -34,6 +44,11 @@ lecturerAssessmentsRouter.use(
   authenticate,
   requireRole('LECTURER'),
   requirePasswordChanged,
+);
+
+lecturerAssessmentsRouter.get(
+  '/archive/topics',
+  listArchivedCasesHandler,
 );
 
 lecturerAssessmentsRouter.get(

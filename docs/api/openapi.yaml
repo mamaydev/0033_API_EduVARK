@@ -1414,6 +1414,87 @@ components:
       properties:
         data:
           $ref: '#/components/schemas/Assessment'
+    ArchivedCaseSummary:
+      type: object
+      required: [topicId, title, archivedAt, caseId, submissionCount]
+      properties:
+        topicId:
+          type: string
+          format: uuid
+        title:
+          type: string
+          examples: [Topik Riwayat Akademik]
+        archivedAt:
+          type: string
+          format: date-time
+        caseId:
+          type: string
+          format: uuid
+        submissionCount:
+          type: integer
+          minimum: 0
+    ArchivedCaseListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArchivedCaseSummary'
+    ArchivedSubmissionSummary:
+      type: object
+      required:
+        - submissionId
+        - caseStudyId
+        - topicId
+        - topicTitle
+        - submittedAt
+        - status
+        - score
+        - comment
+        - assessedAt
+      properties:
+        submissionId:
+          type: string
+          format: uuid
+        caseStudyId:
+          type: string
+          format: uuid
+        topicId:
+          type: string
+          format: uuid
+        topicTitle:
+          type: string
+          examples: [Topik Riwayat Akademik]
+        submittedAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [MENUNGGU_PENILAIAN, SUDAH_DINILAI]
+        score:
+          oneOf:
+            - type: integer
+            - type: 'null'
+          minimum: 0
+          maximum: 100
+        comment:
+          oneOf:
+            - type: string
+            - type: 'null'
+        assessedAt:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+    ArchivedSubmissionListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArchivedSubmissionSummary'
     AnalyticsResponse:
       type: object
       required: [data]
@@ -2680,6 +2761,48 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+  '/student/archive/submissions':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Submission dan Penilaian]
+      summary: Riwayat submission mahasiswa pada topik terarsip
+      description: |
+        Mahasiswa pemilik jawaban dengan enrollment ACTIVE dapat membuka
+        riwayat nilai dan komentar yang tersimpan setelah topik diarsipkan.
+        Hanya submission pada topik yang sudah diarsipkan; topik aktif tetap
+        dibaca dari daftar pembelajaran. Mahasiswa lain dan enrollment LEFT
+        tidak memperoleh data.
+      operationId: listArchivedSubmissions
+      responses:
+        '200':
+          description: Daftar riwayat submission milik mahasiswa.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchivedSubmissionListResponse'
+              example:
+                data:
+                  - submissionId: 00000000-0000-4000-8000-000000000030
+                    caseStudyId: 00000000-0000-4000-8000-000000000040
+                    topicId: 00000000-0000-4000-8000-000000000010
+                    topicTitle: Topik Riwayat Akademik
+                    submittedAt: '2026-12-05T02:00:00.000Z'
+                    status: SUDAH_DINILAI
+                    score: 88
+                    comment: Riwayat terbaca
+                    assessedAt: '2026-12-05T03:00:00.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
   '/submissions/{id}':
     parameters:
       - $ref: '#/components/parameters/ClientVersion'
@@ -2691,7 +2814,8 @@ paths:
       description: |
         Mahasiswa hanya dapat membuka submission miliknya dan memerlukan
         enrollment ACTIVE. Dosen hanya submission pada kelas yang diampu.
-        Admin tidak memiliki akses akademik.
+        Admin tidak memiliki akses akademik. Riwayat tetap dapat dibaca
+        setelah topik diarsipkan; arsip tidak menghapus data akademik.
       operationId: getSubmission
       responses:
         '200':
@@ -3243,8 +3367,11 @@ paths:
       tags: [Topik]
       summary: Arsipkan topik
       description: |
-        Soft delete topik. Topik yang sudah memiliki submission atau nilai
-        tidak dapat dihapus dan harus di-unpublish.
+        Soft delete topik dengan mengisi `topics.deleted_at`. Arsip selalu
+        diizinkan meski topik sudah memiliki submission atau nilai; baris
+        akademik dipertahankan dan hapus fisik tetap ditolak. Topik yang sudah
+        diarsipkan tidak lagi muncul pada daftar aktif dan mengembalikan 404
+        pada permintaan arsip berikutnya.
       operationId: deleteTopic
       responses:
         '204':
@@ -3255,18 +3382,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '409':
-          description: Topik sudah memiliki data akademik.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-              example:
-                error:
-                  code: TOPIC_HAS_ACADEMIC_DATA
-                  message: Topik sudah memiliki submission/nilai. Gunakan unpublish/arsip.
-                  details: []
-                  requestId: req-contoh-001
         '422':
           $ref: '#/components/responses/Unprocessable'
         '426':
@@ -3771,6 +3886,43 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+  '/lecturer/archive/topics':
+    parameters:
+      - $ref: '#/components/parameters/ClientVersion'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags: [Submission dan Penilaian]
+      summary: Daftar topik terarsip dengan studi kasus
+      description: |
+        Riwayat penilaian untuk dosen kelas. Hanya topik yang sudah diarsipkan
+        dan memiliki studi kasus pada kelas yang diampu. `caseId` dipakai
+        untuk membuka daftar pengumpulan; endpoint daftar dan detail submission
+        tetap tersedia setelah arsip. Dosen di luar kelas tidak memperoleh data.
+      operationId: listArchivedCases
+      responses:
+        '200':
+          description: Daftar topik terarsip beserta studi kasusnya.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchivedCaseListResponse'
+              example:
+                data:
+                  - topicId: 00000000-0000-4000-8000-000000000010
+                    title: Topik Riwayat Akademik
+                    archivedAt: '2026-12-05T04:00:00.000Z'
+                    caseId: 00000000-0000-4000-8000-000000000040
+                    submissionCount: 1
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '426':
+          $ref: '#/components/responses/ClientVersionUnsupported'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
   '/lecturer/cases/{id}/submissions':
     parameters:
       - $ref: '#/components/parameters/ClientVersion'
@@ -3781,7 +3933,8 @@ paths:
       summary: Daftar submission studi kasus
       description: |
         Daftar mahasiswa kelas beserta status submission untuk satu studi
-        kasus. Hanya dosen kelas tersebut.
+        kasus. Hanya dosen kelas tersebut. Daftar tetap tersedia setelah topik
+        diarsipkan agar riwayat akademik dapat dibaca dan dinilai.
       operationId: listCaseSubmissions
       responses:
         '200':
