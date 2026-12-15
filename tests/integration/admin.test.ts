@@ -248,6 +248,37 @@ describeDb('admin integration', () => {
     expect(response.body.error.code).toBe('LOGIN_ID_TAKEN');
   });
 
+  it('enforces the 200-character temporary password bound on create', async () => {
+    const admin = await adminLogin();
+    const longPassword = 'a'.repeat(200);
+
+    const created = await request(app)
+      .post('/api/v1/admin/users')
+      .set('Authorization', bearer(admin.token))
+      .send({
+        loginId: '2025000301',
+        fullName: 'Password Panjang',
+        role: 'STUDENT',
+        temporaryPassword: longPassword,
+      })
+      .expect(201);
+    expect(created.body.data.loginId).toBe('2025000301');
+    const session = await login('2025000301', longPassword);
+    expect(session.user.role).toBe('STUDENT');
+
+    const tooLong = await request(app)
+      .post('/api/v1/admin/users')
+      .set('Authorization', bearer(admin.token))
+      .send({
+        loginId: '2025000302',
+        fullName: 'Password Terlalu Panjang',
+        role: 'STUDENT',
+        temporaryPassword: 'a'.repeat(201),
+      })
+      .expect(422);
+    expect(tooLong.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
   it('requires 10–11 digit academic identifiers for new accounts', async () => {
     const admin = await adminLogin();
 
@@ -334,6 +365,27 @@ describeDb('admin integration', () => {
 
     const newLogin = await login('2025000104', 'TemporaryPass123');
     expect(newLogin.user.role).toBe('STUDENT');
+  });
+
+  it('enforces the 200-character temporary password bound on reset', async () => {
+    const admin = await adminLogin();
+    const student = await createStudentViaApi(admin.token, '2025000303');
+    const longPassword = 'b'.repeat(200);
+
+    await request(app)
+      .post('/api/v1/admin/users/' + student.id + '/reset-password')
+      .set('Authorization', bearer(admin.token))
+      .send({ temporaryPassword: longPassword })
+      .expect(204);
+    const session = await login('2025000303', longPassword);
+    expect(session.user.role).toBe('STUDENT');
+
+    const tooLong = await request(app)
+      .post('/api/v1/admin/users/' + student.id + '/reset-password')
+      .set('Authorization', bearer(admin.token))
+      .send({ temporaryPassword: 'b'.repeat(201) })
+      .expect(422);
+    expect(tooLong.body.error.code).toBe('VALIDATION_ERROR');
   });
 
   it('deactivates an account and blocks login', async () => {

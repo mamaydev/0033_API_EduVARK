@@ -597,6 +597,36 @@ describeDb('Admin identity — login format, allocation, migration', () => {
       expect(fresh.body.data.user.role).toBe('STUDENT');
     });
 
+    it('records previous and new login identifiers in the identity audit', async () => {
+      const { admin, second } = await twoAdmins();
+      await createClass();
+
+      await patchUser(admin.token, second, {
+        role: 'STUDENT',
+        loginId: '2025000001',
+      }).expect(200);
+
+      const audit = await getPool().query<{
+        metadata: {
+          previousLoginId?: string;
+          newLoginId?: string;
+          loginIdChanged?: boolean;
+        };
+      }>(
+        `SELECT metadata
+         FROM audit_logs
+         WHERE action = 'ACCOUNT_UPDATED' AND entity = 'USER' AND entity_id = $1
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [second],
+      );
+      expect(audit.rows[0]!.metadata).toMatchObject({
+        previousLoginId: '01401400002',
+        newLoginId: '2025000001',
+        loginIdChanged: true,
+      });
+    });
+
     it('moves ADMIN → LECTURER and creates the teaching assignment', async () => {
       const { admin, second } = await twoAdmins();
       const classId = await createClass();
