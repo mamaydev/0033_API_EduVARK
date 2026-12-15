@@ -292,13 +292,16 @@ export async function setTopicPublication(
 export async function deleteTopic(topicId: string, lecturerId: string): Promise<void> {
   await withTransaction(async (client) => {
     await requireTopicOwnership(client, topicId, lecturerId);
-    if (await repo.topicHasAcademicData(client, topicId)) {
-      throw conflict(
-        'TOPIC_HAS_ACADEMIC_DATA',
-        'Topik sudah memiliki submission/nilai. Gunakan unpublish/arsip.',
-      );
+    // FR-009/AC-004: arsip selalu diizinkan, termasuk saat sudah ada
+    // submission/nilai. Baris akademik dipertahankan; trigger database tetap
+    // menolak penghapusan fisik.
+    const archived = await repo.softDeleteTopic(client, topicId);
+    // Dua DELETE bersamaan dapat sama-sama lolos pemeriksaan awal. Hanya
+    // transaksi yang benar-benar mengubah deleted_at yang boleh menulis audit;
+    // permintaan lain melihat topik sudah terarsip dan menerima 404.
+    if (!archived) {
+      throw notFound('TOPIC_NOT_FOUND', 'Topik tidak ditemukan.');
     }
-    await repo.softDeleteTopic(client, topicId);
     await writeAudit(client, {
       actorId: lecturerId,
       action: 'TOPIC_ARCHIVED',

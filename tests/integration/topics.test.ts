@@ -317,17 +317,30 @@ describeDb('topics and materials integration', () => {
     expect(list.body.data.some((item: { id: string }) => item.id === topic.id)).toBe(false);
   });
 
-  it('rejects deleting a topic with academic data', async () => {
+  it('archives a topic with academic data without deleting the rows', async () => {
     const lecturer = await loginLecturer();
     const topic = await createTopic(lecturer.accessToken, 'Topik Bernilai');
     await createCaseWithSubmission({ topicId: topic.id, lecturerId, studentId });
 
-    const response = await request(app)
+    await request(app)
       .delete('/api/v1/lecturer/topics/' + topic.id)
       .set('Authorization', bearer(lecturer.accessToken))
-      .expect(409);
+      .expect(204);
 
-    expect(response.body.error.code).toBe('TOPIC_HAS_ACADEMIC_DATA');
+    const archived = await getPool().query<{ deleted_at: Date | null }>(
+      'SELECT deleted_at FROM topics WHERE id = $1',
+      [topic.id],
+    );
+    expect(archived.rows[0]!.deleted_at).not.toBeNull();
+
+    const submissions = await getPool().query<{ count: string }>(
+      `SELECT count(*)::text AS count
+       FROM submissions s
+       JOIN case_studies cs ON cs.id = s.case_study_id
+       WHERE cs.topic_id = $1`,
+      [topic.id],
+    );
+    expect(Number(submissions.rows[0]!.count)).toBe(1);
   });
 
   it('reorders topics and reflects the order to students', async () => {
