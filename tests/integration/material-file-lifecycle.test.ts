@@ -1,11 +1,13 @@
 import { mkdtempSync } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
 import { getPool } from '../../src/db/client';
+import * as transaction from '../../src/db/transaction';
+import * as audit from '../../src/lib/audit';
 import { resetLoginThrottle } from '../../src/lib/login-throttle';
 import { AppError } from '../../src/lib/errors';
 import { deleteObject, putObject } from '../../src/lib/storage';
@@ -16,7 +18,7 @@ import {
   attemptObjectDeletion,
   processPendingObjectDeletions,
 } from '../../src/modules/materials/object-deletions.service';
-import { deleteMaterialInTransaction } from '../../src/modules/topics/topics.service';
+import { createFileMaterial, deleteMaterialInTransaction } from '../../src/modules/topics/topics.service';
 import {
   closeDb,
   createAdmin,
@@ -65,10 +67,7 @@ let classId: string;
 let lecturerId: string;
 
 function smartParser(
-  res: NodeJS.ReadableStream & {
-    headers?: Record<string, string>;
-    on: (event: string, handler: (...args: never[]) => void) => void;
-  },
+  res: request.Response,
   callback: (error: Error | null, body: unknown) => void,
 ): void {
   const chunks: Buffer[] = [];
@@ -218,6 +217,91 @@ afterAll(async () => {
 });
 
 describeDb('hapus & ganti berkas materi beserta objek penyimpanannya', () => {
+  it('streams a file at the upload limit without retaining a DB connection during PUT', async () => {
+    const lecturer = await loginLecturer();
+    const topic = await createTopicApi(lecturer.accessToken, 'Batas berkas');
+    const bytes = Buffer.alloc(Number(process.env.MAX_UPLOAD_BYTES), 0x61);
+    PDF_BYTES.copy(bytes);
+    const storage = await vi.importActual<typeof import('../../src/lib/storage')>('../../src/lib/storage');
+    const observed: { location: string; connections: number }[] = [];
+    vi.mocked(putObject).mockImplementationOnce(async (key, body, mime) => {
+      const pool = getPool();
+      observed.push({
+        location: Buffer.isBuffer(body) ? '' : body.path,
+        connections: pool.totalCount - pool.idleCount,
+      });
+      await storage.putObject(key, body, mime);
+    });
+
+    const material = await uploadFileApi(lecturer.accessToken, topic.id, { title: 'PDF', content: bytes });
+    expect(observed).toEqual([{ location: expect.stringMatching(/.+/), connections: 0 }]);
+    await vi.waitFor(async () => {
+      await expect(stat(observed[0]!.location)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+    const key = await objectKeyOf(material.id);
+    expect((await readFile(path.join(storageRoot, key))).equals(bytes)).toBe(true);
+    expect(await auditActions(material.id)).toEqual(['MATERIAL_CREATED']);
+  });
+
+  it('rechecks topic access after PUT and removes the unused upload if access changed', async () => {
+    const lecturer = await loginLecturer();
+    const topic = await createTopicApi(lecturer.accessToken, 'Penugasan berubah');
+    const original = await storedFiles();
+    const storage = await vi.importActual<typeof import('../../src/lib/storage')>('../../src/lib/storage');
+    vi.mocked(putObject).mockImplementationOnce(async (key, body, mime) => {
+      await storage.putObject(key, body, mime);
+      await getPool().query(
+        'DELETE FROM teaching_assignments WHERE class_id = $1 AND lecturer_id = $2',
+        [classId, lecturerId],
+      );
+    });
+    const result = await request(app)
+      .post('/api/v1/lecturer/topics/' + topic.id + '/materials/file')
+      .set('Authorization', bearer(lecturer.accessToken))
+      .field('title', 'Dokumen')
+      .field('vark', 'VISUAL')
+      .attach('file', PDF_BYTES, 'dokumen.pdf')
+      .expect(404);
+    expect(result.body.error.code).toBe('TOPIC_NOT_FOUND');
+    expect(await storedFiles()).toEqual(original);
+    expect((await getPool().query('SELECT id FROM materials WHERE topic_id = $1', [topic.id])).rows).toEqual([]);
+  });
+
+  it('rolls back metadata and removes the upload if recording the creation audit fails', async () => {
+    const lecturer = await loginLecturer();
+    const topic = await createTopicApi(lecturer.accessToken, 'Rollback audit');
+    const original = await storedFiles();
+    vi.spyOn(audit, 'writeAudit').mockRejectedValueOnce(new Error('audit unavailable'));
+
+    await expect(createFileMaterial(topic.id, lecturerId, {
+      buffer: PDF_BYTES, size: PDF_BYTES.length, mimetype: 'application/pdf', originalname: 'a.pdf',
+    }, { title: 'Dokumen', vark: 'VISUAL' })).rejects.toThrow('audit unavailable');
+
+    expect((await getPool().query('SELECT id FROM materials WHERE topic_id = $1', [topic.id])).rows).toEqual([]);
+    expect(await storedFiles()).toEqual(original);
+  });
+
+  it('keeps the uploaded file if the commit succeeded but its acknowledgement was lost', async () => {
+    const lecturer = await loginLecturer();
+    const topic = await createTopicApi(lecturer.accessToken, 'Konfirmasi hilang');
+    const commit = transaction.withTransaction;
+    vi.spyOn(transaction, 'withTransaction').mockImplementationOnce(async (work) => {
+      await commit(work);
+      throw new Error('commit acknowledgement lost');
+    });
+
+    await expect(createFileMaterial(topic.id, lecturerId, {
+      buffer: PDF_BYTES, size: PDF_BYTES.length, mimetype: 'application/pdf', originalname: 'a.pdf',
+    }, { title: 'Dokumen', vark: 'VISUAL' })).rejects.toThrow('commit acknowledgement lost');
+
+    const saved = await getPool().query<{ id: string }>('SELECT id FROM materials WHERE topic_id = $1', [topic.id]);
+    expect(saved.rows).toHaveLength(1);
+    const id = saved.rows[0]!.id;
+    expect(await auditActions(id)).toEqual(['MATERIAL_CREATED']);
+    const download = await getContent(lecturer.accessToken, id).expect(200);
+    expect(download.body).toEqual(PDF_BYTES);
+  });
+
   it('hapus materi FILE menghapus objek, menyembunyikan materi, dan mempertahankan riwayat feedback', async () => {
     const lecturer = await loginLecturer();
     const topic = await createTopicApi(lecturer.accessToken, 'Topik Hapus Objek');

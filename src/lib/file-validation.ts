@@ -1,3 +1,4 @@
+import { open } from 'node:fs/promises';
 import { getEnv } from '../config/env';
 import { AppError, unprocessable } from './errors';
 
@@ -48,11 +49,27 @@ export function normalizeMime(mime: string): string {
   return MIME_ALIASES[normalized] ?? normalized;
 }
 
-export interface UploadedFileInput {
-  buffer: Buffer;
+export type UploadedFileInput = {
   mimetype: string;
   size: number;
   originalname: string;
+} & ({ buffer: Buffer } | { path: string; header: Buffer });
+
+/** All signatures checked by detectMime fit in the first 12 bytes. */
+export async function readUploadHeader(file: Express.Multer.File): Promise<UploadedFileInput> {
+  const handle = await open(file.path, 'r');
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(12), 0, 12, 0);
+    return {
+      mimetype: file.mimetype,
+      size: file.size,
+      originalname: file.originalname,
+      path: file.path,
+      header: buffer.subarray(0, bytesRead),
+    };
+  } finally {
+    await handle.close();
+  }
 }
 
 export interface ValidatedFile {
@@ -121,14 +138,15 @@ export function detectMime(buffer: Buffer): string | null {
 
 export function validateUploadedFile(file: UploadedFileInput): ValidatedFile {
   const env = getEnv();
-  if (file.size <= 0 || file.buffer.length === 0) {
+  const header = 'header' in file ? file.header : file.buffer;
+  if (file.size <= 0 || header.length === 0) {
     throw unprocessable('EMPTY_FILE', 'File tidak boleh kosong.');
   }
   if (file.size > env.MAX_UPLOAD_BYTES) {
     throw new AppError('FILE_TOO_LARGE', 413, 'Ukuran file melebihi batas.');
   }
 
-  const detected = detectMime(file.buffer);
+  const detected = detectMime(header);
   if (!detected || !ALLOWED_MIME.has(detected)) {
     throw unprocessable(
       'INVALID_FILE_TYPE',

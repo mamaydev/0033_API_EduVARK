@@ -261,7 +261,7 @@ export async function countTopicsForLecturer(
 }
 
 export async function findTopicForLecturer(
-  client: PoolClient,
+  client: Pick<PoolClient, 'query'>,
   topicId: string,
   lecturerId: string,
   includeMaterialCategories = false,
@@ -430,18 +430,22 @@ export async function insertFileMaterial(
     mime: string;
     sizeBytes: number;
   },
-): Promise<MaterialRow> {
+): Promise<MaterialRow | null> {
   const result = await client.query<MaterialRow>(
     `
       INSERT INTO materials
         (topic_id, uploaded_by, vark_type, title, kind, object_key, mime, size_bytes)
-      VALUES ($1, $2, $3, $4, 'FILE', $5, $6, $7)
+      SELECT t.id, ta.lecturer_id, $3, $4, 'FILE', $5, $6, $7
+      FROM topics t
+      JOIN teaching_assignments ta ON ta.class_id = t.class_id AND ta.lecturer_id = $2
+      JOIN classes c ON c.id = t.class_id AND c.is_active
+      WHERE t.id = $1 AND t.deleted_at IS NULL
       RETURNING id, topic_id, uploaded_by, vark_type, title, kind,
                 object_key, url, mime, size_bytes, uploaded_at, deleted_at
     `,
     [input.topicId, input.uploadedBy, input.vark, input.title, input.objectKey, input.mime, input.sizeBytes],
   );
-  return result.rows[0]!;
+  return result.rows[0] ?? null;
 }
 
 export async function insertLinkMaterial(

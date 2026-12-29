@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { getPool } from '../../db/client';
 import { withTransaction } from '../../db/transaction';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { AppError } from '../../lib/errors';
@@ -389,14 +390,14 @@ export async function createFileMaterial(
   const validated = validateUploadedFile(file);
   const objectKey = 'materials/' + randomUUID() + validated.extension;
 
-  return withTransaction(async (client) => {
-    await requireTopicOwnership(client, topicId, lecturerId);
+  // INSERT checks access again if the assignment or topic changed during PUT.
+  await requireTopicOwnership(getPool(), topicId, lecturerId);
+  await putObject(objectKey, 'buffer' in file ? file.buffer : file, validated.mime);
 
-    await putObject(objectKey, file.buffer, validated.mime);
-
-    let material: repo.MaterialRow;
-    try {
-      material = await repo.insertFileMaterial(client, {
+  let committing = false;
+  try {
+    return await withTransaction(async (client) => {
+      const material = await repo.insertFileMaterial(client, {
         topicId,
         uploadedBy: lecturerId,
         vark: fields.vark,
@@ -405,21 +406,30 @@ export async function createFileMaterial(
         mime: validated.mime,
         sizeBytes: file.size,
       });
-    } catch (error) {
-      await deleteObject(objectKey).catch(() => undefined);
-      throw error;
-    }
-
-    await writeAudit(client, {
-      actorId: lecturerId,
-      action: 'MATERIAL_CREATED',
-      entity: 'MATERIAL',
-      entityId: material.id,
-      metadata: { kind: 'FILE', vark: fields.vark },
+      if (!material) throw notFound('TOPIC_NOT_FOUND', 'Topik tidak ditemukan.');
+      await writeAudit(client, {
+        actorId: lecturerId,
+        action: 'MATERIAL_CREATED',
+        entity: 'MATERIAL',
+        entityId: material.id,
+        metadata: { kind: 'FILE', vark: fields.vark },
+      });
+      const response = await toMaterial(material);
+      committing = true;
+      return response;
     });
-
-    return toMaterial(material);
-  });
+  } catch (error) {
+    // A failed COMMIT response may still mean success. Do not delete a file
+    // that could now be referenced by a published material.
+    if (!committing) {
+      await deleteObject(objectKey).catch(() => {
+        logger.warn({ objectKey }, 'Objek unggahan gagal dibersihkan setelah rollback');
+      });
+    } else {
+      logger.warn({ objectKey }, 'Status commit unggahan belum dapat dipastikan');
+    }
+    throw error;
+  }
 }
 
 export async function createLinkMaterial(
@@ -622,7 +632,7 @@ export async function replaceMaterialFile(
   const leaseToken = intent.leaseToken;
 
   try {
-    await putObject(objectKey, file.buffer, validated.mime);
+    await putObject(objectKey, 'buffer' in file ? file.buffer : file, validated.mime);
     await hooks.afterUpload?.();
 
     const updated = await withTransaction(async (client) => {

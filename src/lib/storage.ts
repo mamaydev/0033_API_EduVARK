@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { crc32 } from 'node:zlib';
 import path from 'node:path';
 import {
   DeleteObjectCommand,
@@ -8,9 +9,12 @@ import {
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
+  type PutObjectCommandInput,
+  type PutObjectCommandOutput,
   S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import type { FinalizeRequestMiddleware } from '@smithy/types';
 import { getEnv } from '../config/env';
 import { AppError } from './errors';
 
@@ -101,16 +105,29 @@ function storageFailure(error: unknown): AppError {
   );
 }
 
+// Supply the SDK's usual CRC32 as a header so a streamed R2 PUT retains
+// a fixed Content-Length instead of switching to aws-chunked trailers.
+async function fileChecksum(filePath: string): Promise<string> {
+  let checksum = 0;
+  for await (const chunk of createReadStream(filePath)) {
+    checksum = crc32(chunk, checksum);
+  }
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32BE(checksum);
+  return bytes.toString('base64');
+}
+
 export async function putObject(
   key: string,
-  body: Buffer,
-  _contentType: string,
+  body: Buffer | { path: string; size: number },
+  contentType: string,
 ): Promise<void> {
   if (isLocalStorage()) {
     try {
       const filePath = localPath(key);
       await mkdir(path.dirname(filePath), { recursive: true });
-      await writeFile(filePath, body);
+      if (Buffer.isBuffer(body)) await writeFile(filePath, body);
+      else await copyFile(body.path, filePath);
       return;
     } catch (error) {
       throw storageFailure(error);
@@ -119,14 +136,35 @@ export async function putObject(
 
   try {
     const cfg = config();
-    await cfg.client.send(
-      new PutObjectCommand({
-        Bucket: cfg.bucket,
-        Key: key,
-        Body: body,
-        ContentType: _contentType,
-      }),
-    );
+    const input = { Bucket: cfg.bucket, Key: key, ContentType: contentType };
+    if (Buffer.isBuffer(body)) {
+      await cfg.client.send(new PutObjectCommand({ ...input, Body: body }));
+      return;
+    }
+    const command = new PutObjectCommand({
+      ...input,
+      ContentLength: body.size,
+      ChecksumCRC32: await fileChecksum(body.path),
+    });
+    // The SDK cannot retry an exhausted stream. Give each signed attempt its
+    // own file reader, leaving retry policy and backoff to the SDK.
+    const openFile: FinalizeRequestMiddleware<PutObjectCommandInput, PutObjectCommandOutput> =
+      (next) => async (args) => {
+        const request = (args.request as { clone(): { body: unknown } }).clone();
+        const stream = createReadStream(body.path);
+        try {
+          request.body = stream;
+          return await next({ ...args, request });
+        } finally {
+          stream.destroy();
+        }
+      };
+    command.middlewareStack.addRelativeTo(openFile, {
+      name: 'openMaterialFile',
+      relation: 'before',
+      toMiddleware: 'httpSigningMiddleware',
+    });
+    await cfg.client.send(command);
   } catch (error) {
     throw storageFailure(error);
   }
