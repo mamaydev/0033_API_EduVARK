@@ -71,8 +71,6 @@ publicTopicsRouter.get(
 
 export const lecturerTopicsRouter = Router();
 
-lecturerTopicsRouter.use(authenticate, requireRole('LECTURER'), requirePasswordChanged);
-
 lecturerTopicsRouter.get('/topics', listTopicsHandler);
 lecturerTopicsRouter.post('/topics', createTopicHandler);
 lecturerTopicsRouter.patch('/topics/reorder', reorderTopicsHandler);

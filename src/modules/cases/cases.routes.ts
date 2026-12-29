@@ -34,7 +34,5 @@ casesRouter.post(
 
 export const lecturerCasesRouter = Router();
 
-lecturerCasesRouter.use(authenticate, requireRole('LECTURER'), requirePasswordChanged);
-
 lecturerCasesRouter.get('/topics/:id/case', getLecturerCaseHandler);
 lecturerCasesRouter.put('/topics/:id/case', upsertCaseHandler);

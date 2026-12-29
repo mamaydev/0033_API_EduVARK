@@ -90,16 +90,10 @@ export async function getCaseForLecturer(
   topicId: string,
   lecturerId: string,
 ): Promise<CaseResponse | null> {
-  return withTransaction(async (client) => {
-    const topic = await topicsRepo.findTopicForLecturer(client, topicId, lecturerId);
-    if (!topic) throw notFound('TOPIC_NOT_FOUND', 'Topik tidak ditemukan.');
-
-    const row = await repo.findCaseForLecturer(client, topicId, lecturerId);
-    if (!row) return null;
-
-    const submissionCount = await repo.countSubmissions(client, row.id);
-    return { ...toCaseResponse(row), submissionCount };
-  });
+  const row = await repo.findCaseForLecturer(topicId, lecturerId);
+  if (!row) throw notFound('TOPIC_NOT_FOUND', 'Topik tidak ditemukan.');
+  if (row.id === null) return null;
+  return { ...toCaseResponse(row), submissionCount: Number(row.submission_count) };
 }
 
 export async function upsertCase(

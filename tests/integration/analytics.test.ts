@@ -1,9 +1,10 @@
 import request from 'supertest';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
 import { resetLoginThrottle } from '../../src/lib/login-throttle';
 import { closeDb, createAdmin, createClass, createUser, resetDb } from '../helpers/db';
 import { getPool } from '../../src/db/client';
+import * as authRepo from '../../src/modules/auth/auth.repository';
 import {
   createEnrollment,
   createMaterialLink,
@@ -162,6 +163,29 @@ describeDb('analytics integration', () => {
 
   afterAll(async () => {
     await closeDb();
+  });
+
+  it('checks the lecturer session once per request and observes revocation', async () => {
+    const find = vi.spyOn(authRepo, 'findSessionContext');
+    const touch = vi.spyOn(authRepo, 'touchSession');
+    try {
+      await getAnalytics('?category=VISUAL');
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(touch).toHaveBeenCalledTimes(1);
+
+      await logout(lecturerToken);
+      find.mockClear();
+      touch.mockClear();
+      await request(app)
+        .get('/api/v1/lecturer/analytics/topics/' + topicId + '?category=VISUAL')
+        .set('Authorization', bearer(lecturerToken))
+        .expect(401);
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(touch).not.toHaveBeenCalled();
+    } finally {
+      find.mockRestore();
+      touch.mockRestore();
+    }
   });
 
   it('aggregates VISUAL feedback by its stored origin category', async () => {

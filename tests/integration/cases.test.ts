@@ -1,5 +1,6 @@
+import { Client } from 'pg';
 import request from 'supertest';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
 import { getPool } from '../../src/db/client';
 import { resetLoginThrottle } from '../../src/lib/login-throttle';
@@ -61,6 +62,12 @@ async function submissionCount(): Promise<number> {
   return Number(result.rows[0]?.count ?? '0');
 }
 
+function lecturerCase(token: string) {
+  return request(app)
+    .get('/api/v1/lecturer/topics/' + topicId + '/case')
+    .set('Authorization', bearer(token));
+}
+
 describeDb('Kinesthetic case integration', () => {
   beforeEach(async () => {
     await resetDb();
@@ -109,6 +116,69 @@ describeDb('Kinesthetic case integration', () => {
     const actions = audit.rows.map((row) => row.action);
     expect(actions).toContain('CASE_CREATED');
     expect(actions).toContain('CASE_UPDATED');
+  });
+
+  it('returns null for an assigned topic without a live case, including drafts', async () => {
+    const lecturer = await lecturerToken();
+    await getPool().query("UPDATE topics SET status = 'DRAFT' WHERE id = $1", [topicId]);
+    await lecturerCase(lecturer.accessToken).expect(200, { data: null });
+
+    const created = await upsertCase(lecturer.accessToken, new Date(Date.now() + 86400000).toISOString());
+    const response = await lecturerCase(lecturer.accessToken).expect(200);
+    expect(response.body.data).toMatchObject({ id: created.body.data.id, submissionCount: 0 });
+    await getPool().query('UPDATE case_studies SET deleted_at = now() WHERE topic_id = $1', [topicId]);
+    await lecturerCase(lecturer.accessToken).expect(200, { data: null });
+  });
+
+  it.each([
+    ['unassigned lecturer', 'DELETE FROM teaching_assignments WHERE lecturer_id = $1', () => lecturerId],
+    ['inactive class', 'UPDATE classes SET is_active = false WHERE id = $1', () => classId],
+    ['archived topic', 'UPDATE topics SET deleted_at = now() WHERE id = $1', () => topicId],
+  ] as const)('hides the case for an %s', async (_reason, sql, id) => {
+    const lecturer = await lecturerToken();
+    await upsertCase(lecturer.accessToken, new Date(Date.now() + 86400000).toISOString());
+    await getPool().query(sql, [id()]);
+    const response = await lecturerCase(lecturer.accessToken).expect(404);
+    expect(response.body.error.code).toBe('TOPIC_NOT_FOUND');
+  });
+
+  it('reads the assigned case and submission count in a single query during lecturer prefetch', async () => {
+    const lecturer = await lecturerToken();
+    const deadline = new Date(Date.now() + 86400000).toISOString();
+    const created = await upsertCase(lecturer.accessToken, deadline);
+    const student = await loginStudent('2025000001', 'KINESTHETIC');
+    await request(app)
+      .post('/api/v1/topics/' + topicId + '/case/submission')
+      .set('Authorization', bearer(student.accessToken))
+      .send({ answerText: 'Jawaban final saya.' })
+      .expect(201);
+
+    const query = vi.spyOn(Client.prototype, 'query');
+    try {
+      const response = await lecturerCase(lecturer.accessToken).expect(200);
+      expect(response.body.data).toEqual({
+        id: created.body.data.id,
+        topicId,
+        theory: 'Teori IBD',
+        instructions: 'Kerjakan studi kasus',
+        deadlineAt: deadline,
+        deadlineWib: created.body.data.deadlineWib,
+        status: 'BELUM_MENGUMPULKAN',
+        submittedAt: null,
+        score: null,
+        comment: null,
+        answer: null,
+        gradedAt: null,
+        gradedBy: null,
+        submissionCount: 1,
+      });
+      const reads = query.mock.calls.filter(([sql]) =>
+        /\b(?:topics|case_studies|submissions)\b/i.test(String(sql)),
+      );
+      expect(reads).toHaveLength(1);
+    } finally {
+      query.mockRestore();
+    }
   });
 
   it('returns the exact missing-case message', async () => {
