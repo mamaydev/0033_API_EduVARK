@@ -21,7 +21,7 @@ export const reorderTopicsSchema = z.object({
   topicIds: z
     .array(z.string().uuid())
     .min(1)
-    .refine((ids) => new Set(ids).size === ids.length, {
+    .refine((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length, {
       message: 'topicIds tidak boleh duplikat.',
     }),
 });

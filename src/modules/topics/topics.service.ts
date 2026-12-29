@@ -19,6 +19,7 @@ import {
   markFileReplacementActive,
   resolveFileReplacementAfterFailure,
 } from '../materials/file-replacements.service';
+import { lockUserForKeyShare } from '../auth/auth.repository';
 import * as repo from './topics.repository';
 
 
@@ -105,6 +106,18 @@ function requireLecturerClass(classId: string | null): string {
     throw forbidden('CLASS_FORBIDDEN', 'Dosen belum ditugaskan ke kelas aktif.');
   }
   return classId;
+}
+
+async function lockTopicOrderClass(
+  client: Parameters<typeof repo.findLecturerClassId>[0],
+  lecturerId: string,
+): Promise<string> {
+  // Match role changes: lock the actor before the assignment. Both creation and
+  // reordering must own the class lock before reading positions in the next statement.
+  await lockUserForKeyShare(client, lecturerId);
+  return requireLecturerClass(
+    await repo.findLecturerClassId(client, lecturerId, { lockTopicOrder: true }),
+  );
 }
 
 function requireStudentClass(classId: string | null): string {
@@ -232,7 +245,7 @@ export async function createTopic(
   input: { title: string; description?: string; sortOrder?: number },
 ): Promise<TopicResponse> {
   return withTransaction(async (client) => {
-    const classId = requireLecturerClass(await repo.findLecturerClassId(client, lecturerId));
+    const classId = await lockTopicOrderClass(client, lecturerId);
     const topic = await repo.insertTopic(client, {
       classId,
       createdBy: lecturerId,
@@ -317,25 +330,33 @@ export async function reorderTopics(
   topicIds: string[],
 ): Promise<void> {
   await withTransaction(async (client) => {
-    const classId = requireLecturerClass(await repo.findLecturerClassId(client, lecturerId));
-    const liveCount = await repo.countLiveTopics(client, classId);
-    if (liveCount !== topicIds.length) {
-      throw unprocessable(
-        'TOPIC_ORDER_INCOMPLETE',
-        'Daftar urutan harus memuat seluruh topik aktif.',
-      );
-    }
+    const classId = await lockTopicOrderClass(client, lecturerId);
+    const topics = await repo.lockLiveTopicOrder(client, classId);
+    const incomplete = () => unprocessable(
+      'TOPIC_ORDER_INCOMPLETE',
+      'Daftar urutan harus memuat seluruh topik aktif.',
+    );
+    if (topics.length !== topicIds.length) throw incomplete();
 
+    // Each live topic can supply exactly one position, even for mixed-case UUIDs.
+    const remaining = new Set(topics.map((topic) => topic.id));
     for (const topicId of topicIds) {
-      await requireTopicOwnership(client, topicId, lecturerId);
+      if (!remaining.delete(topicId.toLowerCase())) {
+        throw notFound('TOPIC_NOT_FOUND', 'Topik tidak ditemukan.');
+      }
     }
 
-    // Two-phase update avoids collisions on ux_topic_order.
-    for (let index = 0; index < topicIds.length; index += 1) {
-      await repo.setTopicSortOrder(client, topicIds[index]!, 1_000_000 + index);
-    }
-    for (let index = 0; index < topicIds.length; index += 1) {
-      await repo.setTopicSortOrder(client, topicIds[index]!, index);
+    // ux_topic_order is immediate. Temporary slots must avoid both live and final positions.
+    const occupied = new Set(topics.map((topic) => topic.sort_order));
+    let next = topics.length;
+    const temporary = topicIds.map(() => {
+      while (occupied.has(next)) next += 1;
+      return next++;
+    });
+    const final = topicIds.map((_, index) => index);
+    for (const positions of [temporary, final]) {
+      const count = await repo.setTopicSortOrders(client, classId, topicIds, positions);
+      if (count !== topicIds.length) throw incomplete();
     }
 
     await writeAudit(client, {

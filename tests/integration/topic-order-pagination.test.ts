@@ -1,6 +1,8 @@
+import { Client } from 'pg';
 import request from 'supertest';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
+import { getPool } from '../../src/db/client';
 import { resetLoginThrottle } from '../../src/lib/login-throttle';
 import { closeDb, createClass, createUser, resetDb } from '../helpers/db';
 import {
@@ -33,6 +35,19 @@ function listStudent(page: number, pageSize: number) {
   return request(app)
     .get('/api/v1/topics?page=' + page + '&pageSize=' + pageSize)
     .set('Authorization', bearer(studentToken));
+}
+
+function waitForBlockedRequest(blocker: number, query: string) {
+  return vi.waitFor(async () => {
+    const result = await getPool().query<{ pid: number }>(
+      `SELECT pid FROM pg_stat_activity
+       WHERE datname = current_database() AND wait_event_type = 'Lock'
+         AND query ILIKE $2 AND $1 = ANY(pg_blocking_pids(pid))`,
+      [blocker, query],
+    );
+    expect(result.rows).toHaveLength(1);
+    return result.rows[0]!.pid;
+  }, { interval: 25, timeout: 3_000 });
 }
 
 describeDb('topic pagination and reorder', () => {
@@ -143,6 +158,111 @@ describeDb('topic pagination and reorder', () => {
     expect(returnedIds).toEqual(reversed);
   });
 
+  it('batches validation and updates for a full list with sparse sort positions', async () => {
+    await getPool().query('UPDATE topics SET sort_order = 1000000 WHERE id = $1', [topicIds[0]]);
+    await getPool().query('UPDATE topics SET sort_order = 2147483647 WHERE id = $1', [topicIds[1]]);
+    const reversed = [...topicIds].reverse();
+    const submitted = reversed.map((id) => id.toUpperCase());
+    const query = vi.spyOn(Client.prototype, 'query');
+    try {
+      await request(app)
+        .patch('/api/v1/lecturer/topics/reorder')
+        .set('Authorization', bearer(lecturerToken))
+        .send({ topicIds: submitted })
+        .expect(200);
+
+      const topicQueries = query.mock.calls.filter(([sql]) =>
+        /\b(?:FROM|UPDATE)\s+topics\b/i.test(String(sql)),
+      );
+      expect(topicQueries).toHaveLength(3);
+    } finally {
+      query.mockRestore();
+    }
+
+    const saved = await getPool().query('SELECT id, sort_order FROM topics ORDER BY sort_order');
+    expect(saved.rows).toEqual(reversed.map((id, index) => ({ id, sort_order: index })));
+    const audits = await getPool().query(
+      "SELECT metadata FROM audit_logs WHERE action = 'TOPIC_REORDERED'",
+    );
+    expect(audits.rows).toEqual([{ metadata: { topicIds: submitted } }]);
+  });
+
+  it('rejects an archived ID without reordering or auditing a partial list', async () => {
+    await getPool().query('UPDATE topics SET deleted_at = now() WHERE id = $1', [topicIds[0]]);
+    const response = await request(app)
+      .patch('/api/v1/lecturer/topics/reorder')
+      .set('Authorization', bearer(lecturerToken))
+      .send({ topicIds: topicIds.slice(0, -1).reverse() })
+      .expect(404);
+    expect(response.body.error.code).toBe('TOPIC_NOT_FOUND');
+    const saved = await getPool().query('SELECT id FROM topics ORDER BY sort_order');
+    expect(saved.rows.map((row) => row.id)).toEqual(topicIds);
+    const audits = await getPool().query(
+      "SELECT id FROM audit_logs WHERE action = 'TOPIC_REORDERED'",
+    );
+    expect(audits.rowCount).toBe(0);
+  });
+
+  it('serializes opposite reorders and commits both complete audit entries', async () => {
+    const orders = [topicIds, [...topicIds].reverse()];
+    const responses = await Promise.all(
+      orders.map((ids) =>
+        request(app)
+          .patch('/api/v1/lecturer/topics/reorder')
+          .set('Authorization', bearer(lecturerToken))
+          .send({ topicIds: ids }),
+      ),
+    );
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+
+    const saved = await getPool().query('SELECT id FROM topics ORDER BY sort_order');
+    expect(orders).toContainEqual(saved.rows.map((row) => row.id));
+    const audits = await getPool().query(
+      "SELECT metadata FROM audit_logs WHERE action = 'TOPIC_REORDERED'",
+    );
+    expect(audits.rows).toHaveLength(2);
+    for (const ids of orders) expect(audits.rows).toContainEqual({ metadata: { topicIds: ids } });
+  });
+
+  it('appends a new topic after an in-flight reorder has committed', async () => {
+    const blocker = await getPool().connect();
+    const pending: Promise<request.Response>[] = [];
+    const reversed = [...topicIds].reverse();
+    try {
+      await blocker.query('BEGIN');
+      // Pause the reorder on a topic row after it has locked the class.
+      const held = await blocker.query<{ pid: number }>(
+        'SELECT pg_backend_pid() AS pid FROM topics WHERE id = $1 FOR UPDATE',
+        [topicIds[0]],
+      );
+      pending.push(Promise.resolve(
+        request(app)
+          .patch('/api/v1/lecturer/topics/reorder')
+          .set('Authorization', bearer(lecturerToken))
+          .send({ topicIds: reversed }),
+      ));
+      const reordering = await waitForBlockedRequest(held.rows[0]!.pid, '%FROM topics%');
+      pending.push(Promise.resolve(
+        request(app)
+          .post('/api/v1/lecturer/topics')
+          .set('Authorization', bearer(lecturerToken))
+          .send({ title: 'Topik berikutnya' }),
+      ));
+      await waitForBlockedRequest(reordering, '%FROM classes%');
+    } finally {
+      // Drain both requests even if the lock assertions failed.
+      await blocker.query('ROLLBACK').finally(() => blocker.release());
+      await Promise.allSettled(pending);
+    }
+
+    const [reordered, created] = await Promise.all(pending);
+    expect(reordered!.status).toBe(200);
+    expect(created!.status).toBe(201);
+    expect(created!.body.data.sortOrder).toBe(TOPIC_COUNT);
+    const saved = await getPool().query('SELECT id FROM topics ORDER BY sort_order');
+    expect(saved.rows.map((row) => row.id)).toEqual([...reversed, created!.body.data.id]);
+  }, 15_000);
+
   it('rejects an incomplete reorder list', async () => {
     const response = await request(app)
       .patch('/api/v1/lecturer/topics/reorder')
@@ -170,5 +290,19 @@ describeDb('topic pagination and reorder', () => {
 
     expect(response.status).toBe(422);
     expect(response.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('rejects a reused topic slot even if the UUID has different casing', async () => {
+    const ids = topicIds.slice(0, -1);
+    const id = ids.find((value) => value !== value.toUpperCase())!;
+    const response = await request(app)
+      .patch('/api/v1/lecturer/topics/reorder')
+      .set('Authorization', bearer(lecturerToken))
+      .send({ topicIds: [...ids, id.toUpperCase()] })
+      .expect(422);
+
+    expect(response.body.error.code).toBe('VALIDATION_ERROR');
+    const saved = await getPool().query('SELECT id FROM topics ORDER BY sort_order');
+    expect(saved.rows.map((row) => row.id)).toEqual(topicIds);
   });
 });

@@ -42,6 +42,7 @@ export interface MaterialRow {
 export async function findLecturerClassId(
   client: PoolClient,
   lecturerId: string,
+  options: { lockTopicOrder?: boolean } = {},
 ): Promise<string | null> {
   const result = await client.query<{ id: string }>(
     `
@@ -50,6 +51,7 @@ export async function findLecturerClassId(
       JOIN teaching_assignments ta ON ta.class_id = c.id
       WHERE c.is_active = true AND ta.lecturer_id = $1
       LIMIT 1
+      ${options.lockTopicOrder ? 'FOR NO KEY UPDATE OF c FOR SHARE OF ta' : ''}
     `,
     [lecturerId],
   );
@@ -292,22 +294,16 @@ export async function insertTopic(
     sortOrder?: number;
   },
 ): Promise<TopicRow> {
-  let sortOrder = input.sortOrder;
-  if (sortOrder === undefined) {
-    const max = await client.query<{ max: number | null }>(
-      'SELECT max(sort_order) AS max FROM topics WHERE class_id = $1 AND deleted_at IS NULL',
-      [input.classId],
-    );
-    sortOrder = (max.rows[0]?.max ?? -1) + 1;
-  }
-
   const result = await client.query<TopicRow>(
     `
       INSERT INTO topics (class_id, created_by, title, description, sort_order, status)
-      VALUES ($1, $2, $3, $4, $5, 'DRAFT')
+      VALUES ($1, $2, $3, $4, COALESCE($5::integer, (
+        SELECT COALESCE(max(sort_order), -1) + 1 FROM topics
+        WHERE class_id = $1 AND deleted_at IS NULL
+      )), 'DRAFT')
       RETURNING id, class_id, created_by, title, description, sort_order, status, created_at, updated_at, deleted_at, false AS material_available
     `,
-    [input.classId, input.createdBy, input.title, input.description, sortOrder],
+    [input.classId, input.createdBy, input.title, input.description, input.sortOrder ?? null],
   );
   return result.rows[0]!;
 }
@@ -359,26 +355,33 @@ export async function softDeleteTopic(
   return (result.rowCount ?? 0) === 1;
 }
 
-export async function countLiveTopics(
+export async function lockLiveTopicOrder(
   client: PoolClient,
   classId: string,
-): Promise<number> {
-  const result = await client.query<{ count: string }>(
-    'SELECT count(*)::text AS count FROM topics WHERE class_id = $1 AND deleted_at IS NULL',
+): Promise<Pick<TopicRow, 'id' | 'sort_order'>[]> {
+  // Concurrent reorders must lock rows in the same order, irrespective of the requested order.
+  const result = await client.query<Pick<TopicRow, 'id' | 'sort_order'>>(
+    `SELECT id, sort_order FROM topics
+     WHERE class_id = $1 AND deleted_at IS NULL
+     ORDER BY id FOR NO KEY UPDATE`,
     [classId],
   );
-  return Number(result.rows[0]?.count ?? '0');
+  return result.rows;
 }
 
-export async function setTopicSortOrder(
+export async function setTopicSortOrders(
   client: PoolClient,
-  topicId: string,
-  sortOrder: number,
-): Promise<void> {
-  await client.query('UPDATE topics SET sort_order = $2 WHERE id = $1', [
-    topicId,
-    sortOrder,
-  ]);
+  classId: string,
+  topicIds: string[],
+  sortOrders: number[],
+): Promise<number> {
+  const result = await client.query(
+    `UPDATE topics t SET sort_order = requested.sort_order
+     FROM unnest($2::uuid[], $3::integer[]) AS requested(id, sort_order)
+     WHERE t.id = requested.id AND t.class_id = $1 AND t.deleted_at IS NULL`,
+    [classId, topicIds, sortOrders],
+  );
+  return result.rowCount ?? 0;
 }
 
 export async function listMaterialsForStudent(
