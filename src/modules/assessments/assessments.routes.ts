@@ -40,12 +40,6 @@ assessmentsRouter.post(
 
 export const lecturerAssessmentsRouter = Router();
 
-lecturerAssessmentsRouter.use(
-  authenticate,
-  requireRole('LECTURER'),
-  requirePasswordChanged,
-);
-
 lecturerAssessmentsRouter.get(
   '/archive/topics',
   listArchivedCasesHandler,

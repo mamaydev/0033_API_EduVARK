@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { getPool } from '../../db/client';
 import { withTransaction } from '../../db/transaction';
-import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { AppError } from '../../lib/errors';
+import { AppError, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { MATERIAL_NOT_AVAILABLE_MESSAGE } from '../../lib/messages';
 import { writeAudit } from '../../lib/audit';
 import { validateUploadedFile, type UploadedFileInput } from '../../lib/file-validation';
@@ -19,9 +19,8 @@ import {
   markFileReplacementActive,
   resolveFileReplacementAfterFailure,
 } from '../materials/file-replacements.service';
+import { lockUserForKeyShare } from '../auth/auth.repository';
 import * as repo from './topics.repository';
-
-
 
 export interface TopicResponse {
   id: string;
@@ -107,6 +106,18 @@ function requireLecturerClass(classId: string | null): string {
   return classId;
 }
 
+async function lockTopicOrderClass(
+  client: Parameters<typeof repo.findLecturerClassId>[0],
+  lecturerId: string,
+): Promise<string> {
+  // Match role changes: lock the actor before the assignment. Both creation and
+  // reordering must own the class lock before reading positions in the next statement.
+  await lockUserForKeyShare(client, lecturerId);
+  return requireLecturerClass(
+    await repo.findLecturerClassId(client, lecturerId, { lockTopicOrder: true }),
+  );
+}
+
 function requireStudentClass(classId: string | null): string {
   if (!classId) {
     throw forbidden('NOT_ENROLLED', 'Mahasiswa belum terdaftar pada kelas aktif.');
@@ -141,18 +152,14 @@ export async function listTopicsForStudent(
   page: number,
   pageSize: number,
 ): Promise<{ items: TopicResponse[]; total: number }> {
-  return withTransaction(async (client) => {
-    const classId = requireStudentClass(await repo.findStudentClassId(client, studentId));
-    const rows = await repo.listTopicsForStudent(
-      client,
-      classId,
-      vark,
-      pageSize,
-      (page - 1) * pageSize,
-    );
-    const total = await repo.countTopicsForStudent(client, classId);
-    return { items: rows.map(toTopic), total };
-  });
+  const { classId, rows, total } = await repo.listTopicPage(
+    getPool(),
+    { studentId, vark },
+    pageSize,
+    (page - 1) * pageSize,
+  );
+  requireStudentClass(classId);
+  return { items: rows.map(toTopic), total };
 }
 
 export async function getStudentDashboard(
@@ -204,17 +211,14 @@ export async function listTopicsForLecturer(
   page: number,
   pageSize: number,
 ): Promise<{ items: TopicResponse[]; total: number }> {
-  return withTransaction(async (client) => {
-    requireLecturerClass(await repo.findLecturerClassId(client, lecturerId));
-    const rows = await repo.listTopicsForLecturer(
-      client,
-      lecturerId,
-      pageSize,
-      (page - 1) * pageSize,
-    );
-    const total = await repo.countTopicsForLecturer(client, lecturerId);
-    return { items: rows.map(toTopic), total };
-  });
+  const { classId, rows, total } = await repo.listTopicPage(
+    getPool(),
+    { lecturerId },
+    pageSize,
+    (page - 1) * pageSize,
+  );
+  requireLecturerClass(classId);
+  return { items: rows.map(toTopic), total };
 }
 
 export async function getTopicForLecturer(
@@ -232,7 +236,7 @@ export async function createTopic(
   input: { title: string; description?: string; sortOrder?: number },
 ): Promise<TopicResponse> {
   return withTransaction(async (client) => {
-    const classId = requireLecturerClass(await repo.findLecturerClassId(client, lecturerId));
+    const classId = await lockTopicOrderClass(client, lecturerId);
     const topic = await repo.insertTopic(client, {
       classId,
       createdBy: lecturerId,
@@ -317,26 +321,43 @@ export async function reorderTopics(
   topicIds: string[],
 ): Promise<void> {
   await withTransaction(async (client) => {
-    const classId = requireLecturerClass(await repo.findLecturerClassId(client, lecturerId));
-    const liveCount = await repo.countLiveTopics(client, classId);
-    if (liveCount !== topicIds.length) {
-      throw unprocessable(
-        'TOPIC_ORDER_INCOMPLETE',
-        'Daftar urutan harus memuat seluruh topik aktif.',
-      );
+    const classId = await lockTopicOrderClass(client, lecturerId);
+    const topics = await repo.lockLiveTopicOrder(client, classId);
+    const incomplete = () => unprocessable(
+      'TOPIC_ORDER_INCOMPLETE',
+      'Daftar urutan harus memuat seluruh topik aktif.',
+    );
+    if (topics.length !== topicIds.length) throw incomplete();
+
+    // Each live topic can supply exactly one position, even for mixed-case UUIDs.
+    const remaining = new Map(topics.map((topic) => [topic.id, topic.sort_order]));
+    const toVacate: string[] = [];
+    for (const [index, topicId] of topicIds.entries()) {
+      const id = topicId.toLowerCase();
+      const original = remaining.get(id);
+      if (original === undefined) {
+        throw notFound('TOPIC_NOT_FOUND', 'Topik tidak ditemukan.');
+      }
+      remaining.delete(id);
+      // Only positions needed by a different topic can collide with the final update.
+      if (original < topics.length && original !== index) toVacate.push(id);
     }
 
-    for (const topicId of topicIds) {
-      await requireTopicOwnership(client, topicId, lecturerId);
+    // ux_topic_order is immediate. Temporary slots must avoid both live and final positions.
+    if (toVacate.length > 0) {
+      const occupied = new Set(topics.map((topic) => topic.sort_order));
+      let next = topics.length;
+      const temporary = toVacate.map(() => {
+        while (occupied.has(next)) next += 1;
+        return next++;
+      });
+      const staged = await repo.setTopicSortOrders(client, classId, toVacate, temporary);
+      if (staged !== toVacate.length) throw incomplete();
     }
-
-    // Two-phase update avoids collisions on ux_topic_order.
-    for (let index = 0; index < topicIds.length; index += 1) {
-      await repo.setTopicSortOrder(client, topicIds[index]!, 1_000_000 + index);
-    }
-    for (let index = 0; index < topicIds.length; index += 1) {
-      await repo.setTopicSortOrder(client, topicIds[index]!, index);
-    }
+    // The final update still touches every row, preserving the updated_at trigger.
+    const final = topicIds.map((_, index) => index);
+    const count = await repo.setTopicSortOrders(client, classId, topicIds, final);
+    if (count !== topicIds.length) throw incomplete();
 
     await writeAudit(client, {
       actorId: lecturerId,
@@ -368,14 +389,14 @@ export async function createFileMaterial(
   const validated = validateUploadedFile(file);
   const objectKey = 'materials/' + randomUUID() + validated.extension;
 
-  return withTransaction(async (client) => {
-    await requireTopicOwnership(client, topicId, lecturerId);
+  // INSERT checks access again if the assignment or topic changed during PUT.
+  await requireTopicOwnership(getPool(), topicId, lecturerId);
+  await putObject(objectKey, 'buffer' in file ? file.buffer : file, validated.mime);
 
-    await putObject(objectKey, file.buffer, validated.mime);
-
-    let material: repo.MaterialRow;
-    try {
-      material = await repo.insertFileMaterial(client, {
+  let committing = false;
+  try {
+    return await withTransaction(async (client) => {
+      const material = await repo.insertFileMaterial(client, {
         topicId,
         uploadedBy: lecturerId,
         vark: fields.vark,
@@ -384,21 +405,30 @@ export async function createFileMaterial(
         mime: validated.mime,
         sizeBytes: file.size,
       });
-    } catch (error) {
-      await deleteObject(objectKey).catch(() => undefined);
-      throw error;
-    }
-
-    await writeAudit(client, {
-      actorId: lecturerId,
-      action: 'MATERIAL_CREATED',
-      entity: 'MATERIAL',
-      entityId: material.id,
-      metadata: { kind: 'FILE', vark: fields.vark },
+      if (!material) throw notFound('TOPIC_NOT_FOUND', 'Topik tidak ditemukan.');
+      await writeAudit(client, {
+        actorId: lecturerId,
+        action: 'MATERIAL_CREATED',
+        entity: 'MATERIAL',
+        entityId: material.id,
+        metadata: { kind: 'FILE', vark: fields.vark },
+      });
+      const response = await toMaterial(material);
+      committing = true;
+      return response;
     });
-
-    return toMaterial(material);
-  });
+  } catch (error) {
+    // A failed COMMIT response may still mean success. Do not delete a file
+    // that could now be referenced by a published material.
+    if (!committing) {
+      await deleteObject(objectKey).catch(() => {
+        logger.warn({ objectKey }, 'Objek unggahan gagal dibersihkan setelah rollback');
+      });
+    } else {
+      logger.warn({ objectKey }, 'Status commit unggahan belum dapat dipastikan');
+    }
+    throw error;
+  }
 }
 
 export async function createLinkMaterial(
@@ -601,7 +631,7 @@ export async function replaceMaterialFile(
   const leaseToken = intent.leaseToken;
 
   try {
-    await putObject(objectKey, file.buffer, validated.mime);
+    await putObject(objectKey, 'buffer' in file ? file.buffer : file, validated.mime);
     await hooks.afterUpload?.();
 
     const updated = await withTransaction(async (client) => {

@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { getPool } from '../../db/client';
 
 export interface CaseRow {
   id: string;
@@ -59,12 +60,15 @@ export async function findCaseForStudent(
   return result.rows[0] ?? null;
 }
 
+// An assigned topic without a live case returns a row with a null case ID.
+// An inaccessible topic returns no row at all.
+type LecturerCaseRow = (CaseRow & { submission_count: string }) | { id: null };
+
 export async function findCaseForLecturer(
-  client: PoolClient,
   topicId: string,
   lecturerId: string,
-): Promise<CaseRow | null> {
-  const result = await client.query<CaseRow>(
+): Promise<LecturerCaseRow | null> {
+  const result = await getPool().query<LecturerCaseRow>(
     `
       SELECT
         cs.id, cs.topic_id, cs.theory, cs.instructions, cs.deadline_at,
@@ -76,14 +80,14 @@ export async function findCaseForLecturer(
         NULL::text AS comment,
         NULL::text AS answer_text,
         NULL::timestamptz AS assessed_at,
-        NULL::text AS assessed_by_name
-      FROM case_studies cs
-      JOIN topics t ON t.id = cs.topic_id AND t.deleted_at IS NULL
+        NULL::text AS assessed_by_name,
+        (SELECT count(*)::text FROM submissions WHERE case_study_id = cs.id) AS submission_count
+      FROM topics t
       JOIN teaching_assignments ta
         ON ta.class_id = t.class_id AND ta.lecturer_id = $2
       JOIN classes c ON c.id = t.class_id AND c.is_active = true
-      WHERE cs.topic_id = $1 AND cs.deleted_at IS NULL
-      LIMIT 1
+      LEFT JOIN case_studies cs ON cs.topic_id = t.id AND cs.deleted_at IS NULL
+      WHERE t.id = $1 AND t.deleted_at IS NULL
     `,
     [topicId, lecturerId],
   );

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import multer from 'multer';
+import { withMaterialUpload } from './material-upload';
 import {
   authenticate,
   requirePasswordChanged,
@@ -23,13 +23,6 @@ import {
   updateMaterialHandler,
   updateTopicHandler,
 } from './topics.controller';
-
-const maxUploadBytes = Number(process.env.MAX_UPLOAD_BYTES ?? 104857600) || 104857600;
-
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: maxUploadBytes, files: 1, fields: 2, parts: 4 },
-});
 
 export const publicTopicsRouter = Router();
 
@@ -71,8 +64,6 @@ publicTopicsRouter.get(
 
 export const lecturerTopicsRouter = Router();
 
-lecturerTopicsRouter.use(authenticate, requireRole('LECTURER'), requirePasswordChanged);
-
 lecturerTopicsRouter.get('/topics', listTopicsHandler);
 lecturerTopicsRouter.post('/topics', createTopicHandler);
 lecturerTopicsRouter.patch('/topics/reorder', reorderTopicsHandler);
@@ -84,14 +75,12 @@ lecturerTopicsRouter.post('/topics/:id/unpublish', unpublishTopicHandler);
 lecturerTopicsRouter.get('/topics/:id/materials', listTopicMaterialsHandler);
 lecturerTopicsRouter.post(
   '/topics/:id/materials/file',
-  upload.single('file'),
-  createFileMaterialHandler,
+  withMaterialUpload(createFileMaterialHandler),
 );
 lecturerTopicsRouter.post('/topics/:id/materials/link', createLinkMaterialHandler);
 lecturerTopicsRouter.patch('/materials/:id', updateMaterialHandler);
 lecturerTopicsRouter.post(
   '/materials/:id/file',
-  upload.single('file'),
-  replaceMaterialFileHandler,
+  withMaterialUpload(replaceMaterialFileHandler),
 );
 lecturerTopicsRouter.delete('/materials/:id', deleteMaterialHandler);

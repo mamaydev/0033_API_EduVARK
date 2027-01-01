@@ -1,9 +1,12 @@
+import { Client, type QueryResult } from 'pg';
 import request from 'supertest';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app';
 import { resetLoginThrottle } from '../../src/lib/login-throttle';
 import { closeDb, createAdmin, createClass, createUser, resetDb } from '../helpers/db';
 import { getPool } from '../../src/db/client';
+import { getTopicAnalytics } from '../../src/modules/analytics/analytics.service';
+import * as authRepo from '../../src/modules/auth/auth.repository';
 import {
   createEnrollment,
   createMaterialLink,
@@ -164,6 +167,29 @@ describeDb('analytics integration', () => {
     await closeDb();
   });
 
+  it('checks the lecturer session once per request and observes revocation', async () => {
+    const find = vi.spyOn(authRepo, 'findSessionContext');
+    const touch = vi.spyOn(authRepo, 'touchSession');
+    try {
+      await getAnalytics('?category=VISUAL');
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(touch).toHaveBeenCalledTimes(1);
+
+      await logout(lecturerToken);
+      find.mockClear();
+      touch.mockClear();
+      await request(app)
+        .get('/api/v1/lecturer/analytics/topics/' + topicId + '?category=VISUAL')
+        .set('Authorization', bearer(lecturerToken))
+        .expect(401);
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(touch).not.toHaveBeenCalled();
+    } finally {
+      find.mockRestore();
+      touch.mockRestore();
+    }
+  });
+
   it('aggregates VISUAL feedback by its stored origin category', async () => {
     const response = await getAnalytics('?category=VISUAL');
     const data = response.body.data;
@@ -244,6 +270,51 @@ describeDb('analytics integration', () => {
     expect(
       studentsFrom(response).find((row) => row.studentId === student5Id)?.vark,
     ).toBeNull();
+  });
+
+  it('returns one class row per student plus constant-size aggregates for mixed origins', async () => {
+    await getPool().query(
+      `INSERT INTO feedback (student_id, topic_id, vark_type, value)
+       VALUES ($1, $2, 'AURAL', 0), ($1, $2, 'READ_WRITE', 99)`,
+      [student1Id, topicId],
+    );
+    const query = vi.spyOn(Client.prototype, 'query');
+    try {
+      const data = await getTopicAnalytics(topicId, lecturerId, null, null);
+      expect(data).toMatchObject({ respondentCount: 3, mean: 55.8, notRespondedCount: 1 });
+      expect(data.students.find((row) => row.studentId === student1Id)).toMatchObject({
+        originCategories: ['VISUAL', 'AURAL', 'READ_WRITE'],
+        vark: 'AURAL',
+        feedback: { VISUAL: 40, AURAL: 0, READ_WRITE: 99 },
+      });
+      // Count rows actually transferred from PostgreSQL, including lookup and summary rows.
+      const results: QueryResult[] = await Promise.all(query.mock.results.map((r) => r.value));
+      const rows = results.reduce((total, result) => total + result.rows.length, 0);
+      expect(rows).toBeLessThanOrEqual(data.students.length + 4);
+    } finally {
+      query.mockRestore();
+    }
+  });
+
+  it('keeps empty scores null and rounds nonempty scores across all students', async () => {
+    const newTopic = await createTopic({ classId, createdBy: lecturerId, title: 'Kosong', sortOrder: 1 });
+    const empty = await getTopicAnalytics(newTopic, lecturerId, null, null);
+    expect(empty.kinesthetic).toEqual({ assessedCount: 0, meanScore: null, notSubmittedCount: 1 });
+
+    await getPool().query(
+      `WITH submitted AS (
+         INSERT INTO submissions (case_study_id, student_id, answer_text)
+         SELECT cs.id, s.student_id, 'Jawaban' FROM case_studies cs
+         CROSS JOIN unnest($2::uuid[]) s(student_id)
+         WHERE cs.topic_id = $1
+         RETURNING id, student_id
+       )
+       INSERT INTO assessments (submission_id, assessed_by, score)
+       SELECT id, $3, CASE WHEN student_id = $4 THEN 0 ELSE 2 END FROM submitted`,
+      [topicId, [student1Id, student3Id], lecturerId, student1Id],
+    );
+    const filtered = await getTopicAnalytics(topicId, lecturerId, 'VISUAL', student1Id);
+    expect(filtered.kinesthetic).toEqual({ assessedCount: 3, meanScore: 27.33, notSubmittedCount: 0 });
   });
 
   it('publishes the aggregation definition and compatibility field definitions', async () => {

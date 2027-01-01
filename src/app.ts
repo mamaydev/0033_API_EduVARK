@@ -3,6 +3,7 @@ import express from 'express';
 import helmet from 'helmet';
 import pinoHttp from 'pino-http';
 import { logger } from './lib/logger';
+import { authenticate, requirePasswordChanged, requireRole } from './middleware/auth';
 import { errorHandler } from './middleware/error-handler';
 import { notFound } from './middleware/not-found';
 import { requestId } from './middleware/request-id';
@@ -70,10 +71,16 @@ export function createApp(): express.Express {
   app.use('/api/v1', assessmentsRouter);
   app.use('/api/v1', materialFilesRouter);
   app.use('/api/v1', materialsRouter);
-  app.use('/api/v1/lecturer', lecturerTopicsRouter);
-  app.use('/api/v1/lecturer', lecturerCasesRouter);
-  app.use('/api/v1/lecturer', lecturerAssessmentsRouter);
-  app.use('/api/v1/lecturer', analyticsRouter);
+  app.use(
+    '/api/v1/lecturer',
+    authenticate,
+    requireRole('LECTURER'),
+    requirePasswordChanged,
+    lecturerTopicsRouter,
+    lecturerCasesRouter,
+    lecturerAssessmentsRouter,
+    analyticsRouter,
+  );
 
   app.use(notFound);
   app.use(errorHandler);

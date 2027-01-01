@@ -1,7 +1,8 @@
+import type { Readable } from 'node:stream';
 import { withTransaction } from '../../db/transaction';
 import { AppError, forbidden, notFound } from '../../lib/errors';
 import {
-  getObjectBody,
+  openObject,
   getObjectInfo,
   type ObjectByteRange,
   type ObjectInfo,
@@ -64,7 +65,7 @@ export interface ResolvedFileContent {
   material: repo.MaterialAccessRow;
   info: ObjectInfo;
   range: ObjectByteRange | null;
-  partial: boolean;
+  body: Readable | null;
 }
 
 export type ParsedRange =
@@ -112,14 +113,19 @@ function ifRangeMatches(ifRange: string | undefined, info: ObjectInfo): boolean 
 export async function resolveFileContent(
   context: AuthContext,
   materialId: string,
-  options: { range?: string; ifRange?: string },
+  options: { range?: string; ifRange?: string; head: boolean; signal: AbortSignal },
 ): Promise<ResolvedFileContent> {
   const material = await authorizeMaterialAccess(context, materialId);
   if (material.kind !== 'FILE' || !material.object_key) {
     throw notFound('MATERIAL_NOT_FOUND', 'Materi tidak ditemukan.');
   }
 
-  const info = await getObjectInfo(material.object_key);
+  if (!options.range && !options.head) {
+    const file = await openObject(material.object_key, options.signal);
+    return { material, ...file, range: null };
+  }
+
+  const info = await getObjectInfo(material.object_key, options.signal);
 
   // If-Range tidak cocok berarti klien meminta versi objek yang berbeda:
   // server mengabaikan Range dan mengirim isi penuh (RFC 7233 §3.2).
@@ -137,12 +143,11 @@ export async function resolveFileContent(
     );
   }
 
-  return {
-    material,
-    info,
-    range: parsed.kind === 'range' ? { start: parsed.start, end: parsed.end } : null,
-    partial: parsed.kind === 'range',
-  };
+  const range = parsed.kind === 'range' ? { start: parsed.start, end: parsed.end } : null;
+  const body = options.head
+    ? null
+    : (await openObject(material.object_key, options.signal, { info, range })).body;
+  return { material, info, range, body };
 }
 
 /**
@@ -176,11 +181,4 @@ export async function resolveLinkTarget(
     throw notFound('MATERIAL_NOT_FOUND', 'Materi tidak ditemukan.');
   }
   return assertSecureLinkTarget(material.url);
-}
-
-/** Dipakai route untuk mengalirkan isi objek setelah otorisasi lolos. */
-export async function openFileContentBody(
-  resolved: ResolvedFileContent,
-): Promise<NodeJS.ReadableStream | Buffer> {
-  return getObjectBody(resolved.info.key, resolved.range);
 }

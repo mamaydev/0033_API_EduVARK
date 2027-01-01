@@ -1,5 +1,6 @@
 import type { Request, RequestHandler } from 'express';
 import { AppError, unauthorized } from '../../lib/errors';
+import { readUploadHeader } from '../../lib/file-validation';
 import type { AuthContext, VarkType } from '../../types/auth';
 import * as topicsService from './topics.service';
 import {
@@ -190,12 +191,7 @@ export const createFileMaterialHandler: RequestHandler = async (req, res, next) 
     const material = await topicsService.createFileMaterial(
       topicId,
       context.userId,
-      {
-        buffer: req.file.buffer,
-        mimetype: req.file.mimetype,
-        size: req.file.size,
-        originalname: req.file.originalname,
-      },
+      await readUploadHeader(req.file),
       { title: fields.title, vark: fields.vark as VarkType },
     );
 
@@ -266,12 +262,7 @@ export const replaceMaterialFileHandler: RequestHandler = async (req, res, next)
     const result = await topicsService.replaceMaterialFile(
       materialId,
       context.userId,
-      {
-        buffer: req.file.buffer,
-        mimetype: req.file.mimetype,
-        size: req.file.size,
-        originalname: req.file.originalname,
-      },
+      await readUploadHeader(req.file),
     );
 
     res.status(200).json({ data: result });

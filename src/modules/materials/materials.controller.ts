@@ -1,5 +1,6 @@
 import type { Request, RequestHandler } from 'express';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { AppError, unauthorized } from '../../lib/errors';
 import type { AuthContext } from '../../types/auth';
 import { uuidSchema } from '../topics/topics.schema';
@@ -21,6 +22,9 @@ function contentDisposition(material: { title: string; object_key: string | null
 }
 
 export const downloadMaterialContentHandler: RequestHandler = async (req, res, next) => {
+  const pending = new AbortController();
+  const cancel = () => pending.abort();
+  res.once('close', cancel);
   try {
     const context = auth(req);
     const materialId = uuidSchema.parse(req.params.id);
@@ -34,6 +38,8 @@ export const downloadMaterialContentHandler: RequestHandler = async (req, res, n
       resolved = await materialsService.resolveFileContent(context, materialId, {
         range: rangeHeader,
         ifRange: ifRangeHeader,
+        head: req.method === 'HEAD',
+        signal: pending.signal,
       });
     } catch (error) {
       if (error instanceof AppError && error.code === 'RANGE_NOT_SATISFIABLE') {
@@ -46,13 +52,13 @@ export const downloadMaterialContentHandler: RequestHandler = async (req, res, n
       throw error;
     }
 
-    // Isi objek diambil sebelum header dikirim agar kegagalan storage tetap
-    // menghasilkan error envelope JSON, bukan respons setengah jadi.
-    const body = await materialsService.openFileContentBody(resolved);
-
-    const { info, range, partial } = resolved;
+    const { info, range, body } = resolved;
+    if (res.destroyed) {
+      body?.destroy();
+      return;
+    }
     const length = range ? range.end - range.start + 1 : info.size;
-    res.status(partial ? 206 : 200);
+    res.status(range ? 206 : 200);
     res.setHeader('Content-Type', info.contentType);
     res.setHeader('Content-Length', String(length));
     res.setHeader('Content-Disposition', contentDisposition(resolved.material));
@@ -68,16 +74,19 @@ export const downloadMaterialContentHandler: RequestHandler = async (req, res, n
       );
     }
 
-    if (Buffer.isBuffer(body)) {
-      res.end(body);
+    if (!body) {
+      res.end();
       return;
     }
-    body.on('error', (error) => {
-      res.destroy(error);
+    // Closing the client connection also releases the upstream object stream.
+    pipeline(body, res, (error) => {
+      if (error && !res.destroyed) res.destroy(error);
     });
-    body.pipe(res);
   } catch (error) {
-    next(error);
+    if (!pending.signal.aborted) next(error);
+  } finally {
+    // Once streaming starts, pipeline owns cancellation in both directions.
+    res.off('close', cancel);
   }
 };
 
