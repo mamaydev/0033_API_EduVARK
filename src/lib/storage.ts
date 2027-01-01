@@ -1,11 +1,13 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { crc32 } from 'node:zlib';
 import path from 'node:path';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  type GetObjectCommandOutput,
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
@@ -285,6 +287,19 @@ function normalizeEtag(value: string | undefined): string {
   return value.startsWith('"') ? value : '"' + value + '"';
 }
 
+function objectMetadata(
+  key: string,
+  response: Pick<GetObjectCommandOutput, 'ContentLength' | 'ContentType' | 'ETag' | 'LastModified'>,
+): ObjectInfo {
+  return {
+    key,
+    size: response.ContentLength ?? 0,
+    contentType: response.ContentType ?? mimeForKey(key),
+    etag: normalizeEtag(response.ETag),
+    lastModified: response.LastModified?.toUTCString() ?? null,
+  };
+}
+
 function isStorageNotFound(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code;
   if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'NotFound' || code === 'NoSuchKey') {
@@ -299,7 +314,8 @@ function isStorageNotFound(error: unknown): boolean {
  * dilaporkan sebagai MATERIAL_NOT_FOUND agar route tidak membocorkan
  * perbedaan antara "materi tidak berhak" dan "objek hilang".
  */
-export async function getObjectInfo(key: string): Promise<ObjectInfo> {
+export async function getObjectInfo(key: string, signal: AbortSignal): Promise<ObjectInfo> {
+  signal.throwIfAborted();
   if (isLocalStorage()) {
     try {
       const filePath = localPath(key);
@@ -334,14 +350,9 @@ export async function getObjectInfo(key: string): Promise<ObjectInfo> {
     const cfg = config();
     const head = await cfg.client.send(
       new HeadObjectCommand({ Bucket: cfg.bucket, Key: key }),
+      { abortSignal: signal },
     );
-    return {
-      key,
-      size: Number(head.ContentLength ?? 0),
-      contentType: head.ContentType ?? mimeForKey(key),
-      etag: normalizeEtag(head.ETag),
-      lastModified: head.LastModified ? head.LastModified.toUTCString() : null,
-    };
+    return objectMetadata(key, head);
   } catch (error) {
     if (isStorageNotFound(error)) {
       throw new AppError('MATERIAL_NOT_FOUND', 404, 'Materi tidak ditemukan.');
@@ -437,19 +448,21 @@ export async function listObjectKeys(prefix: string): Promise<string[]> {
 }
 
 /**
- * Ambil isi objek privat sebagai stream (R2 GetObject) atau stream berkas
- * lokal pada mode pengembangan. `range` sudah divalidasi pemanggil.
+ * A full GET normally carries its own metadata. A partial GET reports only
+ * the length of the slice, so keep the metadata used to validate the range.
  */
-export async function getObjectBody(
+export async function openObject(
   key: string,
-  range: ObjectByteRange | null,
-): Promise<NodeJS.ReadableStream | Buffer> {
+  signal: AbortSignal,
+  validated?: { info: ObjectInfo; range: ObjectByteRange | null },
+): Promise<{ info: ObjectInfo; body: Readable }> {
+  signal.throwIfAborted();
+  const range = validated?.range;
   if (isLocalStorage()) {
+    const info = validated?.info ?? await getObjectInfo(key, signal);
     try {
-      localPath(key);
-      return range
-        ? createReadStream(localPath(key), { start: range.start, end: range.end })
-        : createReadStream(localPath(key));
+      const body = createReadStream(localPath(key), range ?? undefined);
+      return { info, body };
     } catch (error) {
       throw storageFailure(error);
     }
@@ -463,17 +476,28 @@ export async function getObjectBody(
         Key: key,
         Range: range ? 'bytes=' + range.start + '-' + range.end : undefined,
       }),
+      { abortSignal: signal },
     );
-    const body = response.Body as unknown as NodeJS.ReadableStream | undefined;
-    if (!body) {
+    const body = response.Body;
+    if (!(body instanceof Readable)) {
       throw new AppError(
         'STORAGE_UNAVAILABLE',
         502,
         'Penyimpanan materi sedang tidak tersedia.',
       );
     }
-    return body;
+    if (validated) return { info: validated.info, body };
+    if (response.ContentLength == null) {
+      // Do not leave a socket open while waiting for the fallback HEAD.
+      body.destroy();
+      const info = await getObjectInfo(key, signal);
+      return openObject(key, signal, { info, range: null });
+    }
+    return { info: objectMetadata(key, response), body };
   } catch (error) {
+    if (isStorageNotFound(error)) {
+      throw new AppError('MATERIAL_NOT_FOUND', 404, 'Materi tidak ditemukan.');
+    }
     throw storageFailure(error);
   }
 }
