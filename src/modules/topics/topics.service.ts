@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { getPool } from '../../db/client';
 import { withTransaction } from '../../db/transaction';
-import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
-import { AppError } from '../../lib/errors';
+import { AppError, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { MATERIAL_NOT_AVAILABLE_MESSAGE } from '../../lib/messages';
 import { writeAudit } from '../../lib/audit';
 import { validateUploadedFile, type UploadedFileInput } from '../../lib/file-validation';
@@ -22,8 +21,6 @@ import {
 } from '../materials/file-replacements.service';
 import { lockUserForKeyShare } from '../auth/auth.repository';
 import * as repo from './topics.repository';
-
-
 
 export interface TopicResponse {
   id: string;
@@ -155,18 +152,14 @@ export async function listTopicsForStudent(
   page: number,
   pageSize: number,
 ): Promise<{ items: TopicResponse[]; total: number }> {
-  return withTransaction(async (client) => {
-    const classId = requireStudentClass(await repo.findStudentClassId(client, studentId));
-    const rows = await repo.listTopicsForStudent(
-      client,
-      classId,
-      vark,
-      pageSize,
-      (page - 1) * pageSize,
-    );
-    const total = await repo.countTopicsForStudent(client, classId);
-    return { items: rows.map(toTopic), total };
-  });
+  const { classId, rows, total } = await repo.listTopicPage(
+    getPool(),
+    { studentId, vark },
+    pageSize,
+    (page - 1) * pageSize,
+  );
+  requireStudentClass(classId);
+  return { items: rows.map(toTopic), total };
 }
 
 export async function getStudentDashboard(
@@ -218,17 +211,14 @@ export async function listTopicsForLecturer(
   page: number,
   pageSize: number,
 ): Promise<{ items: TopicResponse[]; total: number }> {
-  return withTransaction(async (client) => {
-    requireLecturerClass(await repo.findLecturerClassId(client, lecturerId));
-    const rows = await repo.listTopicsForLecturer(
-      client,
-      lecturerId,
-      pageSize,
-      (page - 1) * pageSize,
-    );
-    const total = await repo.countTopicsForLecturer(client, lecturerId);
-    return { items: rows.map(toTopic), total };
-  });
+  const { classId, rows, total } = await repo.listTopicPage(
+    getPool(),
+    { lecturerId },
+    pageSize,
+    (page - 1) * pageSize,
+  );
+  requireLecturerClass(classId);
+  return { items: rows.map(toTopic), total };
 }
 
 export async function getTopicForLecturer(
@@ -340,25 +330,34 @@ export async function reorderTopics(
     if (topics.length !== topicIds.length) throw incomplete();
 
     // Each live topic can supply exactly one position, even for mixed-case UUIDs.
-    const remaining = new Set(topics.map((topic) => topic.id));
-    for (const topicId of topicIds) {
-      if (!remaining.delete(topicId.toLowerCase())) {
+    const remaining = new Map(topics.map((topic) => [topic.id, topic.sort_order]));
+    const toVacate: string[] = [];
+    for (const [index, topicId] of topicIds.entries()) {
+      const id = topicId.toLowerCase();
+      const original = remaining.get(id);
+      if (original === undefined) {
         throw notFound('TOPIC_NOT_FOUND', 'Topik tidak ditemukan.');
       }
+      remaining.delete(id);
+      // Only positions needed by a different topic can collide with the final update.
+      if (original < topics.length && original !== index) toVacate.push(id);
     }
 
     // ux_topic_order is immediate. Temporary slots must avoid both live and final positions.
-    const occupied = new Set(topics.map((topic) => topic.sort_order));
-    let next = topics.length;
-    const temporary = topicIds.map(() => {
-      while (occupied.has(next)) next += 1;
-      return next++;
-    });
-    const final = topicIds.map((_, index) => index);
-    for (const positions of [temporary, final]) {
-      const count = await repo.setTopicSortOrders(client, classId, topicIds, positions);
-      if (count !== topicIds.length) throw incomplete();
+    if (toVacate.length > 0) {
+      const occupied = new Set(topics.map((topic) => topic.sort_order));
+      let next = topics.length;
+      const temporary = toVacate.map(() => {
+        while (occupied.has(next)) next += 1;
+        return next++;
+      });
+      const staged = await repo.setTopicSortOrders(client, classId, toVacate, temporary);
+      if (staged !== toVacate.length) throw incomplete();
     }
+    // The final update still touches every row, preserving the updated_at trigger.
+    const final = topicIds.map((_, index) => index);
+    const count = await repo.setTopicSortOrders(client, classId, topicIds, final);
+    if (count !== topicIds.length) throw incomplete();
 
     await writeAudit(client, {
       actorId: lecturerId,

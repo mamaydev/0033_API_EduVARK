@@ -119,6 +119,62 @@ describeDb('topic pagination and reorder', () => {
     expect(tooLarge.body.error.code).toBe('VALIDATION_ERROR');
   });
 
+  it.each([
+    ['lecturer', listLecturer, TOPIC_COUNT],
+    ['student', listStudent, TOPIC_COUNT - 1],
+  ] as const)('reads %s items and total from one snapshot even after the last page', async (_, list, total) => {
+    await getPool().query("UPDATE topics SET status = 'DRAFT' WHERE id = $1", [topicIds[0]]);
+    for (const page of [3, 4]) {
+      const query = vi.spyOn(Client.prototype, 'query');
+      try {
+        const response = await list(page, 20).expect(200);
+        expect(response.body.meta.total).toBe(total);
+        expect(response.body.data).toHaveLength(page === 3 ? total - 40 : 0);
+        const reads = query.mock.calls.filter(([sql]) => /\bFROM\s+topics\b/i.test(String(sql)));
+        expect(reads).toHaveLength(1);
+      } finally {
+        query.mockRestore();
+      }
+    }
+  });
+
+  it('distinguishes an empty class from a class that is no longer active', async () => {
+    await getPool().query('UPDATE topics SET deleted_at = now()');
+    for (const list of [listLecturer, listStudent]) {
+      const empty = await list(1, 20).expect(200);
+      expect(empty.body.data).toEqual([]);
+      expect(empty.body.meta.total).toBe(0);
+    }
+
+    await getPool().query('UPDATE classes SET is_active = false');
+    const lecturer = await listLecturer(1, 20).expect(403);
+    const student = await listStudent(1, 20).expect(403);
+    expect(lecturer.body.error.code).toBe('CLASS_FORBIDDEN');
+    expect(student.body.error.code).toBe('NOT_ENROLLED');
+  });
+
+  it.each([0, 1000])('avoids temporary slots when order starts at %i and no positions conflict', async (start) => {
+    const reorder = () => request(app)
+      .patch('/api/v1/lecturer/topics/reorder')
+      .set('Authorization', bearer(lecturerToken))
+      .send({ topicIds })
+      .expect(200);
+    await reorder();
+    if (start) await getPool().query('UPDATE topics SET sort_order = sort_order + $1', [start]);
+    const query = vi.spyOn(Client.prototype, 'query');
+    try {
+      await reorder();
+      const updates = query.mock.calls.filter(([sql]) => /\bUPDATE\s+topics\b/i.test(String(sql)));
+      expect(updates.length).toBeLessThanOrEqual(1);
+    } finally {
+      query.mockRestore();
+    }
+    const audits = await getPool().query("SELECT metadata FROM audit_logs WHERE action = 'TOPIC_REORDERED'");
+    expect(audits.rows).toEqual([{ metadata: { topicIds } }, { metadata: { topicIds } }]);
+    const saved = await getPool().query('SELECT id, sort_order FROM topics ORDER BY sort_order');
+    expect(saved.rows).toEqual(topicIds.map((id, index) => ({ id, sort_order: index })));
+  });
+
   it('reorders all live topics and students see the saved order', async () => {
     const reversed = [...topicIds].reverse();
 

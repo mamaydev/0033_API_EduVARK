@@ -39,22 +39,27 @@ export interface MaterialRow {
   deleted_at: Date | null;
 }
 
+const LECTURER_CLASS = `
+  SELECT c.id
+  FROM classes c
+  JOIN teaching_assignments ta ON ta.class_id = c.id
+  WHERE c.is_active = true AND ta.lecturer_id = $1
+  LIMIT 1`;
+
+const STUDENT_CLASS = `
+  SELECT c.id
+  FROM classes c
+  JOIN enrollments e ON e.class_id = c.id
+  WHERE c.is_active = true AND e.student_id = $1 AND e.status = 'ACTIVE'
+  LIMIT 1`;
+
 export async function findLecturerClassId(
   client: PoolClient,
   lecturerId: string,
   options: { lockTopicOrder?: boolean } = {},
 ): Promise<string | null> {
-  const result = await client.query<{ id: string }>(
-    `
-      SELECT c.id
-      FROM classes c
-      JOIN teaching_assignments ta ON ta.class_id = c.id
-      WHERE c.is_active = true AND ta.lecturer_id = $1
-      LIMIT 1
-      ${options.lockTopicOrder ? 'FOR NO KEY UPDATE OF c FOR SHARE OF ta' : ''}
-    `,
-    [lecturerId],
-  );
+  const lock = options.lockTopicOrder ? ' FOR NO KEY UPDATE OF c FOR SHARE OF ta' : '';
+  const result = await client.query<{ id: string }>(LECTURER_CLASS + lock, [lecturerId]);
   return result.rows[0]?.id ?? null;
 }
 
@@ -62,18 +67,7 @@ export async function findStudentClassId(
   client: PoolClient,
   studentId: string,
 ): Promise<string | null> {
-  const result = await client.query<{ id: string }>(
-    `
-      SELECT c.id
-      FROM classes c
-      JOIN enrollments e ON e.class_id = c.id
-      WHERE c.is_active = true
-        AND e.student_id = $1
-        AND e.status = 'ACTIVE'
-      LIMIT 1
-    `,
-    [studentId],
-  );
+  const result = await client.query<{ id: string }>(STUDENT_CLASS, [studentId]);
   return result.rows[0]?.id ?? null;
 }
 
@@ -126,53 +120,57 @@ export async function getStudentDashboard(
   return result.rows[0] ?? { available_materials: 0, not_completed_materials: 0 };
 }
 
-export async function listTopicsForStudent(
-  client: PoolClient,
-  classId: string,
-  vark: VarkType,
+const STUDENT_AVAILABILITY = `
+  EXISTS (
+    SELECT 1 FROM materials m
+    WHERE m.topic_id = t.id AND m.vark_type = $4 AND m.deleted_at IS NULL
+  ) AS material_available,
+  CASE WHEN $4 = 'KINESTHETIC' THEN EXISTS (
+    SELECT 1 FROM case_studies cs
+    WHERE cs.topic_id = t.id AND cs.deleted_at IS NULL
+  ) END AS case_available`;
+
+type TopicPageRow = { active_class_id: string; total: number } & (TopicRow | { id: null });
+
+/**
+ * Share one PostgreSQL snapshot for access, visible topics and pagination.
+ * No active class returns no rows. An empty page retains its class and total.
+ */
+export async function listTopicPage(
+  client: Pick<PoolClient, 'query'>,
+  viewer: { lecturerId: string } | { studentId: string; vark: VarkType },
   limit: number,
   offset: number,
-): Promise<TopicRow[]> {
-  const result = await client.query<TopicRow>(
+): Promise<{ classId: string | null; rows: TopicRow[]; total: number }> {
+  const lecturer = 'lecturerId' in viewer;
+  const result = await client.query<TopicPageRow>(
     `
-      SELECT
-        t.id, t.class_id, t.created_by, t.title, t.description,
-        t.sort_order, t.status, t.created_at, t.updated_at, t.deleted_at,
-        EXISTS (
-          SELECT 1 FROM materials m
-          WHERE m.topic_id = t.id
-            AND m.vark_type = $2
-            AND m.deleted_at IS NULL
-        ) AS material_available,
-        CASE WHEN $2 = 'KINESTHETIC' THEN EXISTS (
-          SELECT 1 FROM case_studies cs
-          WHERE cs.topic_id = t.id AND cs.deleted_at IS NULL
-        ) END AS case_available
-      FROM topics t
-      WHERE t.class_id = $1
-        AND t.status = 'PUBLISHED'
-        AND t.deleted_at IS NULL
-      ORDER BY t.sort_order ASC, t.created_at ASC
-      LIMIT $3 OFFSET $4
+      WITH active_class AS (${lecturer ? LECTURER_CLASS : STUDENT_CLASS}),
+      visible AS NOT MATERIALIZED (
+        SELECT t.id, t.class_id, t.created_by, t.title, t.description,
+               t.sort_order, t.status, t.created_at, t.updated_at, t.deleted_at
+        FROM topics t
+        WHERE t.class_id = (SELECT id FROM active_class)
+          AND t.deleted_at IS NULL ${lecturer ? '' : "AND t.status = 'PUBLISHED'"}
+      )
+      SELECT c.id AS active_class_id, totals.total, page.*
+      FROM active_class c
+      CROSS JOIN (SELECT count(*)::int AS total FROM visible) totals
+      LEFT JOIN (
+        SELECT t.*, ${lecturer ? MATERIAL_CATEGORIES : STUDENT_AVAILABILITY}
+        FROM visible t
+        ORDER BY t.sort_order, t.created_at
+        LIMIT $2 OFFSET $3
+      ) page ON true
+      ORDER BY page.sort_order, page.created_at
     `,
-    [classId, vark, limit, offset],
+    lecturer ? [viewer.lecturerId, limit, offset] : [viewer.studentId, limit, offset, viewer.vark],
   );
-  return result.rows;
-}
-
-export async function countTopicsForStudent(
-  client: PoolClient,
-  classId: string,
-): Promise<number> {
-  const result = await client.query<{ count: string }>(
-    `
-      SELECT count(*)::text AS count
-      FROM topics
-      WHERE class_id = $1 AND status = 'PUBLISHED' AND deleted_at IS NULL
-    `,
-    [classId],
-  );
-  return Number(result.rows[0]?.count ?? '0');
+  return {
+    classId: result.rows[0]?.active_class_id ?? null,
+    total: result.rows[0]?.total ?? 0,
+    rows: result.rows.filter((row) => row.id !== null),
+  };
 }
 
 export async function findTopicForStudent(
@@ -216,49 +214,6 @@ export async function findTopicForStudent(
   return result.rows[0] ?? null;
 }
 
-export async function listTopicsForLecturer(
-  client: PoolClient,
-  lecturerId: string,
-  limit: number,
-  offset: number,
-): Promise<TopicRow[]> {
-  const result = await client.query<TopicRow>(
-    `
-      SELECT
-        t.id, t.class_id, t.created_by, t.title, t.description,
-        t.sort_order, t.status, t.created_at, t.updated_at, t.deleted_at,
-        false AS material_available,
-        ${MATERIAL_CATEGORIES}
-      FROM topics t
-      JOIN teaching_assignments ta
-        ON ta.class_id = t.class_id AND ta.lecturer_id = $1
-      JOIN classes c ON c.id = t.class_id AND c.is_active = true
-      WHERE t.deleted_at IS NULL
-      ORDER BY t.sort_order ASC, t.created_at ASC
-      LIMIT $2 OFFSET $3
-    `,
-    [lecturerId, limit, offset],
-  );
-  return result.rows;
-}
-
-export async function countTopicsForLecturer(
-  client: PoolClient,
-  lecturerId: string,
-): Promise<number> {
-  const result = await client.query<{ count: string }>(
-    `
-      SELECT count(*)::text AS count
-      FROM topics t
-      JOIN teaching_assignments ta
-        ON ta.class_id = t.class_id AND ta.lecturer_id = $1
-      JOIN classes c ON c.id = t.class_id AND c.is_active = true
-      WHERE t.deleted_at IS NULL
-    `,
-    [lecturerId],
-  );
-  return Number(result.rows[0]?.count ?? '0');
-}
 
 export async function findTopicForLecturer(
   client: Pick<PoolClient, 'query'>,
