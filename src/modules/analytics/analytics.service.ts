@@ -82,15 +82,8 @@ function bucketIndex(value: number): number {
   return 4;
 }
 
-function roundedMean(values: number[]): number | null {
-  if (values.length === 0) return null;
-  const total = values.reduce((sum, value) => sum + value, 0);
-  return Math.round((total / values.length) * 100) / 100;
-}
-
-interface StoredValue {
-  value: number;
-  updatedAt: Date;
+function roundedMean(total: number, count: number): number | null {
+  return count === 0 ? null : Math.round((total / count) * 100) / 100;
 }
 
 export async function getTopicAnalytics(
@@ -112,109 +105,70 @@ export async function getTopicAnalytics(
 
     const population = await repo.listClassStudents(client, {
       classId: topic.class_id,
+      topicId,
       studentId,
     });
     if (studentId && population.length === 0) {
       throw notFound('STUDENT_NOT_FOUND', 'Mahasiswa tidak ditemukan di kelas ini.');
     }
 
-    const storedRows = await repo.listStoredFeedback(client, { topicId, studentId });
-    const storedByStudent = new Map<string, Map<FeedbackCategory, StoredValue>>();
-    for (const row of storedRows) {
-      let byCategory = storedByStudent.get(row.student_id);
-      if (!byCategory) {
-        byCategory = new Map();
-        storedByStudent.set(row.student_id, byCategory);
-      }
-      byCategory.set(row.vark_type, { value: row.value, updatedAt: row.updated_at });
-    }
-
+    const histogram = BUCKETS.map((bucket) => ({ bucket, count: 0 }));
+    let respondentCount = 0;
+    let notRespondedCount = 0;
+    let total = 0;
+    let valueCount = 0;
     const students: StudentFeedback[] = population.map((student) => {
-      const stored = storedByStudent.get(student.student_id);
-      const feedback: Record<FeedbackCategory, number | null> = {
-        VISUAL: null,
-        AURAL: null,
-        READ_WRITE: null,
+      const feedback = {
+        VISUAL: student.visual,
+        AURAL: student.aural,
+        READ_WRITE: student.read_write,
       };
       const originCategories: FeedbackCategory[] = [];
-      let latestOrigin: FeedbackCategory | null = null;
-      let latestAt = Number.NEGATIVE_INFINITY;
-
-      for (const item of CATEGORIES) {
-        const entry = stored?.get(item);
-        if (!entry) continue;
-        feedback[item] = entry.value;
-        originCategories.push(item);
-        const timestamp = entry.updatedAt.getTime();
-        if (timestamp > latestAt) {
-          latestAt = timestamp;
-          latestOrigin = item;
-        }
+      let responded = false;
+      for (const origin of CATEGORIES) {
+        const value = feedback[origin];
+        if (value === null) continue;
+        originCategories.push(origin);
+        if (category && category !== origin) continue;
+        responded = true;
+        total += value;
+        valueCount++;
+        histogram[bucketIndex(value)]!.count++;
       }
 
-      // Filter historis: label VARK mengikuti kategori asal nilai tersimpan,
-      // bukan kategori VARK sesi/login terakhir mahasiswa.
-      const vark =
-        category !== null ? (feedback[category] !== null ? category : null) : latestOrigin;
-
+      // Every respondent belongs to the legacy population. Among the rest,
+      // only students whose current preference matches this filter count.
+      const preference = student.vark_type;
+      if (responded) {
+        respondentCount++;
+      } else if (preference && preference !== 'KINESTHETIC' && (!category || preference === category)) {
+        notRespondedCount++;
+      }
       return {
         studentId: student.student_id,
         fullName: student.full_name,
         loginId: student.login_id,
-        vark,
+        vark: category ? (responded ? category : null) : student.latest_origin,
         originCategories,
         feedback,
       };
     });
 
-    const values: number[] = [];
-    let respondentCount = 0;
-
-    for (const student of students) {
-      const selectedValues = category
-        ? [student.feedback[category]].filter((value): value is number => value !== null)
-        : CATEGORIES.map((item) => student.feedback[item]).filter(
-            (value): value is number => value !== null,
-          );
-      values.push(...selectedValues);
-      if (selectedValues.length > 0) respondentCount += 1;
-    }
-
-    const histogram = BUCKETS.map((bucket) => ({ bucket, count: 0 }));
-    for (const value of values) {
-      histogram[bucketIndex(value)]!.count += 1;
-    }
-
-    const kinestheticScores = await repo.listKinestheticScores(client, topicId);
-    const scores = kinestheticScores.map((row) => row.score);
-    const notSubmittedCount = await repo.countKinestheticNotSubmitted(client, {
-      topicId,
-      classId: topic.class_id,
-    });
-
-    // Field kompatibilitas: populasi dan semantik existing dipertahankan,
-    // terpisah dari statistik kategori asal FR-029–033 di atas.
-    const legacyPopulation = await repo.listLegacyFeedbackPopulation(client, {
-      topicId,
-      classId: topic.class_id,
-      category,
-      studentId,
-    });
-
+    const summary = await repo.getKinestheticSummary(client, { topicId, classId: topic.class_id });
     return {
       topicId,
       category,
       studentId,
       respondentCount,
-      mean: roundedMean(values),
+      mean: roundedMean(total, valueCount),
       histogram,
-      notRespondedCount: Math.max(0, legacyPopulation.length - respondentCount),
+      notRespondedCount,
       aggregation: AGGREGATION_DEFINITION,
       definitions: DEFINITIONS,
       kinesthetic: {
-        assessedCount: scores.length,
-        meanScore: roundedMean(scores),
-        notSubmittedCount,
+        assessedCount: summary.assessed_count,
+        meanScore: roundedMean(summary.score_total, summary.assessed_count),
+        notSubmittedCount: summary.not_submitted_count,
       },
       students,
     };

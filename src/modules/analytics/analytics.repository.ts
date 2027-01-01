@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import type { VarkType } from '../../types/auth';
 
 export type FeedbackCategory = 'VISUAL' | 'AURAL' | 'READ_WRITE';
 
@@ -10,17 +11,11 @@ export interface ClassStudentRow {
   student_id: string;
   full_name: string;
   login_id: string;
-}
-
-export interface StoredFeedbackRow {
-  student_id: string;
-  vark_type: FeedbackCategory;
-  value: number;
-  updated_at: Date;
-}
-
-export interface KinestheticScoreRow {
-  score: number;
+  vark_type: VarkType | null;
+  visual: number | null;
+  aural: number | null;
+  read_write: number | null;
+  latest_origin: FeedbackCategory | null;
 }
 
 export async function findTopicClass(
@@ -56,161 +51,74 @@ export async function isLecturerForClass(
 }
 
 /**
- * Populasi kelas untuk daftar feedback dan field kompatibilitas
- * `notRespondedCount`: mahasiswa dengan enrollment ACTIVE dan akun ACTIVE.
- *
- * Status sesi/VARK login terakhir sengaja tidak dipakai lagi. FR-030 meminta
- * feedback ditampilkan menurut kategori asal nilai tersimpan, sehingga mahasiswa
- * yang sedang logout atau login dengan VARK lain tetap harus muncul pada filter
- * historisnya.
+ * FR-029–031. One row per active student. The unique feedback triple guarantees
+ * at most one value per origin. Preserve the old Date millisecond resolution
+ * and VISUAL, AURAL, READ_WRITE tie order when finding the latest origin.
  */
 export async function listClassStudents(
   client: PoolClient,
-  input: { classId: string; studentId: string | null },
+  input: { classId: string; studentId: string | null; topicId: string },
 ): Promise<ClassStudentRow[]> {
   const result = await client.query<ClassStudentRow>(
     `
       SELECT
-        u.id AS student_id,
-        u.full_name,
-        u.login_id
+        u.id AS student_id, u.full_name, u.login_id, u.vark_type,
+        max(f.value) FILTER (WHERE f.vark_type = 'VISUAL') AS visual,
+        max(f.value) FILTER (WHERE f.vark_type = 'AURAL') AS aural,
+        max(f.value) FILTER (WHERE f.vark_type = 'READ_WRITE') AS read_write,
+        (array_agg(f.vark_type ORDER BY date_trunc('milliseconds', f.updated_at) DESC,
+          CASE f.vark_type WHEN 'VISUAL' THEN 1 WHEN 'AURAL' THEN 2 ELSE 3 END))[1] AS latest_origin
       FROM enrollments e
       JOIN users u ON u.id = e.student_id AND u.status = 'ACTIVE'
+      LEFT JOIN feedback f ON f.student_id = u.id AND f.topic_id = $3
       WHERE e.class_id = $1
         AND e.status = 'ACTIVE'
         AND ($2::uuid IS NULL OR u.id = $2)
+      GROUP BY u.id
       ORDER BY u.full_name, u.id
     `,
-    [input.classId, input.studentId],
+    [input.classId, input.studentId, input.topicId],
   );
   return result.rows;
 }
 
-/**
- * Seluruh feedback tersimpan pada topik, tanpa memandang kategori VARK pada sesi
- * login terakhir. Nilai per kategori asal dipakai untuk filter historis FR-030.
- */
-export async function listStoredFeedback(
-  client: PoolClient,
-  input: { topicId: string; studentId: string | null },
-): Promise<StoredFeedbackRow[]> {
-  const result = await client.query<StoredFeedbackRow>(
-    `
-      SELECT
-        f.student_id,
-        f.vark_type,
-        f.value,
-        f.updated_at
-      FROM feedback f
-      WHERE f.topic_id = $1
-        AND ($2::uuid IS NULL OR f.student_id = $2)
-      ORDER BY f.student_id, f.updated_at, f.vark_type
-    `,
-    [input.topicId, input.studentId],
-  );
-  return result.rows;
-}
-
-export interface LegacyPopulationRow {
-  student_id: string;
+interface KinestheticSummary {
+  assessed_count: number;
+  score_total: number;
+  not_submitted_count: number;
 }
 
 /**
- * Populasi field kompatibilitas `notRespondedCount` dengan definisi existing
- * (sebelum FR-030): mahasiswa dengan enrollment ACTIVE di kelas yang memiliki
- * nilai feedback pada topik untuk filter ATAU preferensi VARK akun saat ini
- * Visual/Audio/Read-Write yang cocok dengan filter. Mahasiswa dengan
- * preferensi Kinesthetic tidak masuk populasi ini. Query terpisah agar
- * statistik kategori asal FR-029–033 (yang memakai seluruh populasi kelas)
- * tidak berubah.
+ * FR-032. Scores include all final assessments, even after enrollment LEFT.
+ * Only the compatibility count of missing submissions uses current membership.
  */
-export async function listLegacyFeedbackPopulation(
-  client: PoolClient,
-  input: {
-    topicId: string;
-    classId: string;
-    category: FeedbackCategory | null;
-    studentId: string | null;
-  },
-): Promise<LegacyPopulationRow[]> {
-  const result = await client.query<LegacyPopulationRow>(
-    `
-      SELECT DISTINCT u.id AS student_id
-      FROM enrollments e
-      JOIN users u ON u.id = e.student_id AND u.status = 'ACTIVE'
-      LEFT JOIN feedback f
-        ON f.student_id = u.id
-       AND f.topic_id = $1
-       AND ($3::text IS NULL OR f.vark_type = $3)
-      WHERE e.class_id = $2
-        AND e.status = 'ACTIVE'
-        AND (
-          f.value IS NOT NULL
-          OR (
-            u.vark_type IN ('VISUAL', 'AURAL', 'READ_WRITE')
-            AND ($3::text IS NULL OR u.vark_type = $3)
-          )
-        )
-        AND ($4::uuid IS NULL OR u.id = $4)
-    `,
-    [input.topicId, input.classId, input.category, input.studentId],
-  );
-  return result.rows;
-}
-
-/**
- * Seluruh nilai final Kinesthetic pada studi kasus topik. Sumbernya join
- * `submissions` + `assessments` sehingga agregat tidak bergantung pada
- * enrollment ACTIVE maupun sesi VARK Kinesthetic yang sedang aktif
- * (FR-032/DEC-011). Otorisasi dosen per kelas tetap diperiksa di service.
- */
-export async function listKinestheticScores(
-  client: PoolClient,
-  topicId: string,
-): Promise<KinestheticScoreRow[]> {
-  const result = await client.query<KinestheticScoreRow>(
-    `
-      SELECT a.score
-      FROM case_studies cs
-      JOIN submissions sub ON sub.case_study_id = cs.id
-      JOIN assessments a ON a.submission_id = sub.id
-      WHERE cs.topic_id = $1
-        AND cs.deleted_at IS NULL
-      ORDER BY a.assessed_at, a.id
-    `,
-    [topicId],
-  );
-  return result.rows;
-}
-
-/**
- * Field kompatibilitas API `notSubmittedCount`. Definisi dipertahankan seperti
- * implementasi sebelumnya: mahasiswa dengan enrollment ACTIVE dan preferensi
- * VARK akun Kinesthetic yang belum mengirim jawaban studi kasus topik ini.
- * Field ini di luar metrik resmi dosen (C1-05) dan terpisah dari status
- * individu FR-048.
- */
-export async function countKinestheticNotSubmitted(
+export async function getKinestheticSummary(
   client: PoolClient,
   input: { topicId: string; classId: string },
-): Promise<number> {
-  const result = await client.query<{ count: string }>(
+): Promise<KinestheticSummary> {
+  const result = await client.query<KinestheticSummary>(
     `
-      SELECT count(*)::text AS count
-      FROM enrollments e
-      JOIN users u ON u.id = e.student_id AND u.status = 'ACTIVE'
-      LEFT JOIN case_studies cs
-        ON cs.topic_id = $1
-       AND cs.deleted_at IS NULL
-      LEFT JOIN submissions sub
-        ON sub.case_study_id = cs.id
-       AND sub.student_id = u.id
-      WHERE e.class_id = $2
-        AND e.status = 'ACTIVE'
-        AND u.vark_type = 'KINESTHETIC'
-        AND sub.id IS NULL
+      WITH active_case AS (
+        SELECT id FROM case_studies WHERE topic_id = $1 AND deleted_at IS NULL
+      )
+      SELECT count(*)::int AS assessed_count,
+             COALESCE(sum(a.score), 0)::float8 AS score_total,
+             (
+               SELECT count(*)::int
+               FROM enrollments e
+               JOIN users u ON u.id = e.student_id AND u.status = 'ACTIVE'
+               WHERE e.class_id = $2 AND e.status = 'ACTIVE' AND u.vark_type = 'KINESTHETIC'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM active_case c
+                   JOIN submissions s ON s.case_study_id = c.id
+                   WHERE s.student_id = u.id
+                 )
+             ) AS not_submitted_count
+      FROM active_case cs
+      JOIN submissions sub ON sub.case_study_id = cs.id
+      JOIN assessments a ON a.submission_id = sub.id
     `,
     [input.topicId, input.classId],
   );
-  return Number(result.rows[0]?.count ?? '0');
+  return result.rows[0]!;
 }
