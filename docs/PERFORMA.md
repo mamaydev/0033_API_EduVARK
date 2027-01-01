@@ -1,4 +1,86 @@
-# Audit performa API EduVARK 1.1.0
+# Performa API EduVARK
+
+## Stabilisasi sesudah 1.1.0 · 1 Januari 2027
+
+**Analitik untuk 1.000 mahasiswa kini mengembalikan 1.003 baris dari PostgreSQL
+ke aplikasi, sebelumnya 5.003.** Setiap mahasiswa tetap muncul dengan nilai
+per kategori asal. Nilai 0, nilai kosong dan nilai final setelah mahasiswa
+keluar kelas tetap dibedakan.
+
+### Waktu di lapisan layanan
+
+Perbandingan menggunakan `d4c2f7c` (A) dan kode pada branch ini (B).
+Pengujian lokal dengan PostgreSQL 18.7 berjalan dalam urutan A–B–B–A.
+Setiap putaran memakai tiga pemanasan dan 20 sampel terukur per operasi.
+Tabel menampilkan rentang hasil dua putaran untuk tiap versi dalam milidetik.
+Penghitungan SQL mencakup perintah transaksi di layanan. Autentikasi HTTP,
+jaringan luar dan waktu layar berada di luar pengukuran ini.
+
+| Skenario | SQL A → B | Median A → B (ms) | p95 A → B (ms) |
+|---|---:|---:|---:|
+| Analitik satu topik, 1.000 mahasiswa | 9 → 6 | 6,765–6,907 → 4,149–4,154 | 7,815–9,269 → 4,437–4,702 |
+| Halaman dosen berisi 100 dari 500 topik setelah pengurutan | 5 → 1 | 1,261–1,320 → 0,845–0,854 | 1,301–1,392 → 0,895–0,929 |
+| Simpan urutan yang sama, 500 topik | 8 → 7 | 10,735–11,600 → 4,337–4,341 | 11,249–12,769 → 5,520–5,776 |
+
+Saat 100 posisi dibalik, median A sebesar 3,247–4,238 ms dan B sebesar
+3,528–3,555 ms. Rentangnya tumpang tindih. Manfaat paling jelas terjadi
+ketika banyak posisi sudah benar. Uji analitik memakai dua feedback per
+mahasiswa (0 dan 85) dan satu nilai final 79. Uji kesetaraan tambahan
+membandingkan 212 variasi analitik dan 30 halaman dengan versi A.
+
+- [Daftar topik](../src/modules/topics/topics.repository.ts) membaca akses
+  kelas, total dan isi halaman dalam satu pernyataan SQL. Satu halaman kosong
+  masih membawa total. Kelas yang tidak dapat diakses tetap ditolak.
+- [Pengurutan](../src/modules/topics/topics.service.ts) hanya memindahkan
+  posisi yang berpotensi berbenturan ke posisi sementara. Pembaruan akhir
+  tetap mencakup semua topik agar pemicu waktu dan audit tetap berlaku.
+  Uji tambahan mencakup 60 permutasi pada 137 topik dan dua penyimpanan
+  bersamaan oleh dosen kelas yang sama.
+- [Analitik](../src/modules/analytics/analytics.repository.ts) mengambil satu
+  baris per mahasiswa aktif beserta feedback. PostgreSQL menghitung jumlah
+  dan total nilai akhir. Pembulatan tetap di layanan. Uji memeriksa nilai
+  nol, kategori historis, waktu yang sama dan status keanggotaan berubah.
+
+### Berkas privat dan beban unggahan
+
+Untuk unduhan penuh, [lapisan penyimpanan](../src/lib/storage.ts) mengambil
+metadata dari respons GET yang sama. Jika panjang konten tidak tersedia,
+stream pertama ditutup sebelum HEAD dan GET ulang. HEAD tanpa isi dan
+rentang yang tidak valid hanya membaca metadata. Permintaan rentang valid
+tetap memeriksa `If-Range`. Otorisasi mendahului akses objek, dan respons
+tetap memakai `Cache-Control: no-store`.
+
+[Tes unduhan](../tests/integration/material-download-storage.test.ts) memakai
+AWS SDK dan server objek di loopback. Tes mencakup 200, 206, 404, 416,
+penutupan sebelum header dan pemutusan saat isi sedang dikirim.
+[Tes antrean](../tests/unit/material-upload.test.ts) memeriksa pelepasan slot
+termasuk ketika pengguna meninggalkan unggahan yang sedang berjalan.
+
+Pada simulasi penyimpanan dengan jeda 120 ms dan berkas 8 MiB per klien,
+1, 4, 5 dan 9 klien bersamaan menghasilkan puncak 1, 4, 4 dan 4 direktori
+sementara. Tidak ada direktori tersisa setelah selesai. RSS proses termasuk
+klien uji mencapai sekitar 75, 109, 129 dan 146 MiB. Penangan unggahan
+kesembilan mulai sekitar 306 ms sejak awal uji. Batas tetap empat unggahan
+per proses. Waktu antre tidak dibatasi dengan tenggat baru.
+
+### Verifikasi dan batas
+
+Gunakan basis data uji baru yang terisolasi dengan tujuh migrasi dan
+penyimpanan lokal. Pastikan nama, alamat loopback, port, dan direktori data
+sebelum menjalankan integrasi yang mereset data. Pada 1 Januari, perintah
+`npm run typecheck`, `npm run lint`, `npm run build` dan `npm test` selesai
+dengan kode 0. Sebanyak **190 tes unit dan 329 tes integrasi** lulus
+tanpa ada yang dilewati. Lihat regresi
+[tiga peran](../tests/integration/role-journey.test.ts),
+[daftar dan urutan](../tests/integration/topic-order-pagination.test.ts) serta
+[analitik](../tests/integration/analytics.test.ts).
+
+Dalam uji terpisah, klien Retrofit Android di JVM mengeksekusi 46 metode
+terhadap Express lokal, termasuk pembacaan 205 topik sebelum dan sesudah
+urutan dibalik. Dosen dan mahasiswa masing-masing membaca tiga halaman per daftar.
+Pengukuran ini belum membuktikan latensi Fly.io atau transfer R2 langsung.
+
+## Audit 1.1.0 · 29 Desember 2026
 
 29 Desember 2026 · Pengujian lokal · [Data 2.240 sampel](pengukuran-1.1.0.csv)
 
@@ -126,7 +208,7 @@ membutuhkan hingga sekitar 400 MiB ruang sementara per proses, di luar data
 lain. Di [jalur R2](../src/lib/storage.ts), penghitungan CRC32 dan pengiriman
 memerlukan dua pembacaan berkas untuk satu PUT yang berhasil tanpa pengulangan.
 
-## Urutan perbaikan
+## Prioritas yang dicatat pada 29 Desember
 
 | Prioritas | Tindakan dan titik ukur | Kriteria pemeriksaan |
 |---|---|---|
