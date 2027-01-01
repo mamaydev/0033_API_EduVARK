@@ -1,4 +1,6 @@
+import { once } from 'node:events';
 import { mkdtemp, readdir } from 'node:fs/promises';
+import { request as startRequest } from 'node:http';
 import { join } from 'node:path';
 import express, { type RequestHandler, type Response } from 'express';
 import request from 'supertest';
@@ -76,5 +78,52 @@ it('removes staged files and releases slots after parser and handler failures', 
     expect(invalid.body.error.code).toBe('INVALID_FILE_TYPE');
   }
   await post().attach('file', pdf, 'a.pdf').expect(204);
+  await vi.waitFor(async () => expect(await readdir(staging)).toEqual([]));
+});
+
+it('releases an active slot when a client leaves halfway through its upload', async () => {
+  const app = express();
+  const handled: string[] = [];
+  let received = 0;
+  app.post('/:id', (_req, _res, next) => {
+    received++;
+    next();
+  }, withMaterialUpload((req, res) => {
+    handled.push(req.path);
+    res.sendStatus(204);
+  }));
+  app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a local TCP port');
+  const unexpectedErrors: NodeJS.ErrnoException[] = [];
+  const open = Array.from({ length: 4 }, (_, index) => {
+    const req = startRequest({
+      host: '127.0.0.1', port: address.port, path: '/slow-' + index, method: 'POST',
+      headers: { 'content-type': 'multipart/form-data; boundary=upload' },
+    });
+    req.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ECONNRESET') unexpectedErrors.push(error);
+    });
+    req.write('--upload\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\n%PDF');
+    return req;
+  });
+  try {
+    await vi.waitFor(async () => expect(await readdir(staging)).toHaveLength(4));
+    const next = request(server).post('/next')
+      .attach('file', pdf, 'b.pdf')
+      .timeout(3000)
+      .then((res) => res.status);
+    await vi.waitFor(() => expect(received).toBe(5));
+    expect(handled).toEqual([]);
+    open[0]!.destroy();
+    expect(await next).toBe(204);
+    expect(handled).toEqual(['/next']);
+  } finally {
+    open.forEach((req) => req.destroy());
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  expect(unexpectedErrors).toEqual([]);
   await vi.waitFor(async () => expect(await readdir(staging)).toEqual([]));
 });
